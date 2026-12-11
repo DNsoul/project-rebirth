@@ -21,6 +21,7 @@ import (
 	"awgrotator/internal/bot"
 	"awgrotator/internal/globalping"
 	"awgrotator/internal/lifecycle"
+	"awgrotator/internal/redatlas"
 	"awgrotator/internal/stores"
 	"awgrotator/internal/telegram"
 )
@@ -108,7 +109,7 @@ func run(log *slog.Logger, configPath string, tickEvery time.Duration) error {
 		Pub:    pub,
 		Cloud:  cloud,
 		Host:   host,
-		Prober: &lifecycle.GlobalpingProber{Client: globalping.New(), UDP: lifecycle.NodeUDPTarget(host)},
+		Prober: &lifecycle.GlobalpingProber{Client: globalping.New(), UDP: lifecycle.NodeUDPTarget(host), Atlas: redatlas.New()},
 
 		// The availability log: whether this server can still get answers from
 		// Russia, written down for the record. Nothing acts on it.

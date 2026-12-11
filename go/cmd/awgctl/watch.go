@@ -495,5 +495,31 @@ func outsideWords(e *lifecycle.ExtSample) string {
 	if e.Note != "" {
 		out += ", " + e.Note
 	}
+	if a := e.Atlas; a != nil {
+		out += "; атлас " + atlasWords(a)
+	}
+	return out
+}
+
+// atlasWords renders Red Atlas's part: its points by kind of network, the
+// block registry and the 16 KB cut on the subnet.
+func atlasWords(a *lifecycle.AtlasDetail) string {
+	if a.Err != "" {
+		return "не ответил: " + a.Err
+	}
+	out := fmt.Sprintf("%s %d: дом %d/%d", a.Proto, a.Port, a.Home[0], a.Home[1])
+	if a.DC[1] > 0 {
+		out += fmt.Sprintf(", ЦОД %d/%d", a.DC[0], a.DC[1])
+	}
+	out += fmt.Sprintf(", контроль %d/%d", a.Control[0], a.Control[1])
+	if a.Cached {
+		out += " (из кеша)"
+	}
+	if a.Registry != "" {
+		out += ", реестр: " + a.Registry
+	}
+	if a.CutRed {
+		out += ", ОБРЫВ 16 КБ: " + a.Cut
+	}
 	return out
 }

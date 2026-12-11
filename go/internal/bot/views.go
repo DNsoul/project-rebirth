@@ -425,10 +425,36 @@ func resultText(kind lifecycle.ActionKind, r lifecycle.Result) string {
 		case lifecycle.Bad:
 			verdict = "сервер НЕ доступен из России"
 		}
-		return fmt.Sprintf("Проверка: из домашних и мобильных сетей России дошли %d из %d точек, из-за рубежа %d из %d. Итог: %s.",
+		text := fmt.Sprintf("Проверка: из домашних и мобильных сетей России дошли %d из %d точек, из-за рубежа %d из %d. Итог: %s.",
 			c.Target.Reached, c.Target.Total, c.Control.Reached, c.Control.Total, verdict)
+		if c.Detail != nil && c.Detail.Atlas != nil {
+			text += "\n" + atlasText(c.Detail.Atlas)
+		}
+		return text
 	}
 	return ""
+}
+
+// atlasText says what Red Atlas added to a check, in one short line.
+func atlasText(a *lifecycle.AtlasDetail) string {
+	if a.Err != "" {
+		return "Red Atlas не ответил."
+	}
+	text := fmt.Sprintf("Red Atlas: дошли %d из %d домашних.", a.Home[0], a.Home[1])
+	switch a.Registry {
+	case "нет":
+		text += " В реестре блокировок нет."
+	case "":
+	default:
+		text += " Реестр блокировок: " + a.Registry + "."
+	}
+	switch {
+	case a.CutRed:
+		text += " Обрыв на 16 КБ есть."
+	case a.Cut != "":
+		text += " Обрыва на 16 КБ нет."
+	}
+	return text
 }
 
 func firstLine(s string) string {

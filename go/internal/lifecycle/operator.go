@@ -108,6 +108,9 @@ type Result struct {
 type CheckResult struct {
 	Target, Control Reach
 	Round           Round
+
+	// Detail is the breakdown, nil when the prober gives none.
+	Detail *ExternalDetail
 }
 
 // EventKind is something the operator is told about without asking.
@@ -264,12 +267,23 @@ func (m *Manager) Apply(ctx context.Context, a Action) {
 			done(Result{Err: errors.New("this server has no external check")})
 			return
 		}
-		target, control, err := m.Prober.Reach(ctx, m.Cfg.IP)
+		var (
+			target, control Reach
+			detail          *ExternalDetail
+			err             error
+		)
+		if dp, ok := m.Prober.(DetailedProber); ok {
+			var d ExternalDetail
+			d, err = dp.ReachDetail(ctx, m.Cfg.IP)
+			target, control, detail = d.Target, d.Control, &d
+		} else {
+			target, control, err = m.Prober.Reach(ctx, m.Cfg.IP)
+		}
 		if err != nil {
 			done(Result{Err: err})
 			return
 		}
-		done(Result{Check: &CheckResult{Target: target, Control: control, Round: Classify(target, control)}})
+		done(Result{Check: &CheckResult{Target: target, Control: control, Round: Classify(target, control), Detail: detail}})
 
 	default:
 		done(Result{Err: fmt.Errorf("unknown action %q", a.Kind)})

@@ -37,6 +37,13 @@ func New() *Client {
 	return &Client{base: api, http: &http.Client{Timeout: 30 * time.Second}}
 }
 
+// NewAt returns a client that talks to another address, such as a stub.
+func NewAt(base string) *Client {
+	c := New()
+	c.base = strings.TrimSuffix(base, "/")
+	return c
+}
+
 // Probe identifies where a measurement ran.
 type Probe struct {
 	City    string   `json:"city"`
@@ -64,11 +71,38 @@ func (p Probe) HasTag(tag string) bool {
 	return false
 }
 
-// Location chooses probes. The fields that are set must all match.
+// Location chooses probes. The fields that are set must all match. A location
+// that matches no probe at the moment is skipped; the measurement fails only
+// when none of them does.
 type Location struct {
 	Country string   `json:"country,omitempty"`
+	City    string   `json:"city,omitempty"`
+	ASN     int      `json:"asn,omitempty"`
 	Tags    []string `json:"tags,omitempty"`
 	Limit   int      `json:"limit,omitempty"`
+}
+
+// Probes lists the probes online now. Listing them costs nothing from the
+// hourly allowance.
+func (c *Client) Probes(ctx context.Context) ([]Probe, error) {
+	var raw []struct {
+		Location struct {
+			Country string `json:"country"`
+			City    string `json:"city"`
+			Network string `json:"network"`
+			ASN     int    `json:"asn"`
+		} `json:"location"`
+		Tags []string `json:"tags"`
+	}
+	if err := c.get(ctx, "/probes", &raw); err != nil {
+		return nil, err
+	}
+	out := make([]Probe, len(raw))
+	for i, r := range raw {
+		out[i] = Probe{City: r.Location.City, Country: r.Location.Country, Network: r.Location.Network,
+			ASN: r.Location.ASN, Tags: r.Tags}
+	}
+	return out, nil
 }
 
 // String renders a probe the way it appears in a report.
@@ -387,7 +421,8 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ou
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// The list of probes is the biggest answer: 2.3 MB at the end of 2026.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return err
 	}

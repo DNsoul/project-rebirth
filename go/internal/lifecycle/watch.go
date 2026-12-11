@@ -123,6 +123,10 @@ type ExtSample struct {
 	// Fail names the home networks that did not get through.
 	Fail []string `json:"fail,omitempty"`
 	Note string   `json:"note,omitempty"`
+
+	// Atlas is Red Atlas's part: its points, the block registry and the
+	// 16 KB cut on the subnet.
+	Atlas *AtlasDetail `json:"atlas,omitempty"`
 }
 
 // Sample is one line of the log.
@@ -350,7 +354,7 @@ func (m *Manager) noteExternal(now time.Time, target, control Reach, round Round
 	if d := detail; d != nil {
 		home, dc, abroad := d.Home, d.Datacenter, d.Abroad
 		e.Home, e.DC, e.Abroad = &home, &dc, &abroad
-		e.UsedDC, e.Fail, e.Note = d.Datacenters, d.Failed, d.Note
+		e.UsedDC, e.Fail, e.Note, e.Atlas = d.Datacenters, d.Failed, d.Note, d.Atlas
 	}
 	if err != nil {
 		e.Round = "unknown"

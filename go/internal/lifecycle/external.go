@@ -3,11 +3,14 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"strings"
+	"time"
 
 	"awgrotator/internal/globalping"
 	"awgrotator/internal/node"
+	"awgrotator/internal/redatlas"
 )
 
 // The outside check asks probes in Russia whether they can reach the server.
@@ -23,6 +26,20 @@ import (
 // ping and by a UDP question to a port next to the tunnel's that the server
 // itself answers. A probe counts as reaching the server only if both got
 // through.
+//
+// Globalping has few home probes in Russia (36 at the end of 2026, a quarter
+// of them really hosters), so they are not left to chance: the home probes are
+// asked for by network and city, one per place, from the list of probes online
+// at the moment, the known hosters left out.
+//
+// Red Atlas adds its own points to the pool. Its live check opens a TCP or TLS
+// connection rather than sending UDP, so its home points vouch for the address
+// not being blocked, not for UDP getting through. It also tells what the block
+// registry says of the address and whether connections to its /24 are cut
+// after 16 KB; those are written down and change nothing.
+//
+// Abroad is asked only to tell a dead server from a blocked one, so two
+// probes there are enough.
 
 // UDPTarget is where the server answers the outside check over UDP: a port next
 // to the tunnel's and a name only this server answers to, with the address the
@@ -59,7 +76,59 @@ type ExternalDetail struct {
 
 	// Note says why something expected is missing, such as the UDP question.
 	Note string
+
+	// Atlas is what Red Atlas said, nil when it was not asked.
+	Atlas *AtlasDetail
+
+	// home and dc count the Globalping probes that got every kind of traffic
+	// through, for adding Red Atlas's points in.
+	home, dc Reach
 }
+
+// AtlasDetail is Red Atlas's part of one outside check.
+type AtlasDetail struct {
+	// Home, DC and Control count its points that connected: home networks in
+	// Russia, hosters in Russia, and abroad. Home and Control are in the
+	// verdict.
+	Home    [2]int `json:"home"`
+	DC      [2]int `json:"dc"`
+	Control [2]int `json:"ctl"`
+
+	// Proto and Port are what its points tried, such as tcp 22.
+	Proto string `json:"proto,omitempty"`
+	Port  int    `json:"port,omitempty"`
+
+	// Cached says Red Atlas answered with a check made less than 10 minutes
+	// earlier.
+	Cached bool `json:"cached,omitempty"`
+
+	// Registry says what the block registry has on the address: "нет",
+	// "заблокирован" or "в белом списке". Empty when the live check failed.
+	Registry string `json:"reg,omitempty"`
+
+	// Subnet is Red Atlas's own verdict on the /24 from its rounds, and Cut
+	// what it saw of the 16 KB cut there.
+	Subnet string `json:"subnet,omitempty"`
+	Cut    string `json:"cut,omitempty"`
+	CutRed bool   `json:"cut_red,omitempty"`
+
+	// Err says why the live check gave nothing.
+	Err string `json:"err,omitempty"`
+
+	// failed names its home points that did not connect, for
+	// ExternalDetail.Failed.
+	failed []string
+}
+
+// AtlasAsker is what the outside check needs of Red Atlas.
+type AtlasAsker interface {
+	LiveCheck(ctx context.Context, ip string) (redatlas.Check, error)
+	SubnetOf(ctx context.Context, ip string) (redatlas.Subnet, error)
+}
+
+// atlasTimeout bounds how long a round waits for Red Atlas: its live check
+// takes 5 to 10 seconds, or longer when it queues.
+const atlasTimeout = 60 * time.Second
 
 // DetailedProber is a Prober that can also say how each kind of network and
 // each kind of traffic came out.
@@ -72,9 +141,9 @@ type DetailedProber interface {
 // measurement counts against the free allowance of 250 an hour per address:
 // two measurements of 16 probes every ten minutes use 192 of it.
 const (
-	homeProbes       = 9
-	datacenterProbes = 3
-	controlProbes    = 4
+	homeProbes       = 12
+	datacenterProbes = 2
+	controlProbes    = 2
 
 	// minHomeProbes is how many home probes the verdict needs. With fewer, the
 	// datacenter ones are counted in with them.
@@ -91,6 +160,8 @@ var hostingASNs = map[int]bool{
 	207957: true, // SERV.HOST
 	209805: true, // SBCLOUD
 	216334: true, // New Hosting Technologies
+	215438: true, // a private person's own network (ANDREY LEBEDEV), not a provider
+	328543: true, // Sun Network Company, registered in Africa
 }
 
 // GlobalpingProber measures reachability from probes in the target country and
@@ -106,6 +177,13 @@ type GlobalpingProber struct {
 	// UDP says where the server answers over UDP, or false when it does not.
 	// Without it the check is ping alone.
 	UDP func(ctx context.Context) (UDPTarget, bool)
+
+	// Atlas, when set, adds Red Atlas's points to the pool.
+	Atlas AtlasAsker
+
+	// Shuffle orders the home places before the first ones are taken, so that
+	// rounds go round all of them. Nil means a random order.
+	Shuffle func(n int, swap func(i, j int))
 }
 
 // NodeUDPTarget reads where the node answers the outside check from the
@@ -137,12 +215,37 @@ func (p *GlobalpingProber) ReachDetail(ctx context.Context, ip string) (External
 	}
 	country := orDefault(p.Country, "RU")
 
-	ping, err := gp.PingFrom(ctx, ip, []globalping.Location{
-		{Country: country, Tags: []string{globalping.TagEyeball}, Limit: homeProbes},
+	// Red Atlas runs alongside and is waited for at the end.
+	var atlas chan *AtlasDetail
+	if p.Atlas != nil {
+		atlas = make(chan *AtlasDetail, 1)
+		go func() {
+			actx, cancel := context.WithTimeout(ctx, atlasTimeout)
+			defer cancel()
+			atlas <- askAtlas(actx, p.Atlas, ip)
+		}()
+	}
+
+	others := []globalping.Location{
 		{Country: country, Tags: []string{globalping.TagDatacenter}, Limit: datacenterProbes},
 		{Country: orDefault(p.Control, "DE"), Limit: controlProbes},
-	})
+	}
+	anyHome := globalping.Location{Country: country, Tags: []string{globalping.TagEyeball}, Limit: homeProbes}
+	home, picked := []globalping.Location{anyHome}, false
+	if probes, err := gp.Probes(ctx); err == nil {
+		if places := pickHome(probes, country, homeProbes, p.Shuffle); len(places) > 0 {
+			home, picked = places, true
+		}
+	}
+	ping, err := gp.PingFrom(ctx, ip, append(home, others...))
+	if err != nil && picked {
+		// The places chosen may have gone offline since the list was read.
+		ping, err = gp.PingFrom(ctx, ip, append([]globalping.Location{anyHome}, others...))
+	}
 	if err != nil {
+		if atlas != nil {
+			<-atlas
+		}
 		return ExternalDetail{}, err
 	}
 
@@ -162,7 +265,136 @@ func (p *GlobalpingProber) ReachDetail(ctx context.Context, ip string) (External
 	}
 	d := judgeExternal(country, ping.Outcomes, udp)
 	d.Note = note
+	if atlas != nil {
+		addAtlas(&d, <-atlas)
+	}
 	return d, nil
+}
+
+// pickHome chooses where the home probes are asked from: one probe per network
+// and city, as many places as there are probes wanted, in the order shuffle
+// leaves them. With fewer places than probes, the places with several probes
+// give more.
+func pickHome(probes []globalping.Probe, country string, n int, shuffle func(int, func(i, j int))) []globalping.Location {
+	type place struct {
+		asn  int
+		city string
+	}
+	count := map[place]int{}
+	var places []place
+	for _, pr := range probes {
+		if !strings.EqualFold(pr.Country, country) || probeGroup(country, pr) != "home" {
+			continue
+		}
+		k := place{pr.ASN, pr.City}
+		if count[k] == 0 {
+			places = append(places, k)
+		}
+		count[k]++
+	}
+	// A stable order first, so that the shuffle alone decides.
+	sort.Slice(places, func(i, j int) bool {
+		if places[i].asn != places[j].asn {
+			return places[i].asn < places[j].asn
+		}
+		return places[i].city < places[j].city
+	})
+	if shuffle == nil {
+		shuffle = rand.Shuffle
+	}
+	shuffle(len(places), func(i, j int) { places[i], places[j] = places[j], places[i] })
+	if len(places) > n {
+		places = places[:n]
+	}
+
+	limits := make([]int, len(places))
+	for left := n; left > 0; {
+		gave := false
+		for i, k := range places {
+			if left > 0 && limits[i] < count[k] {
+				limits[i]++
+				left--
+				gave = true
+			}
+		}
+		if !gave {
+			break
+		}
+	}
+	out := make([]globalping.Location, len(places))
+	for i, k := range places {
+		out[i] = globalping.Location{Country: country, ASN: k.asn, City: k.city,
+			Tags: []string{globalping.TagEyeball}, Limit: limits[i]}
+	}
+	return out
+}
+
+// askAtlas runs Red Atlas's live check and reads what it knows of the subnet.
+// It never fails: what went wrong is in Err.
+func askAtlas(ctx context.Context, a AtlasAsker, ip string) *AtlasDetail {
+	d := &AtlasDetail{}
+	if c, err := a.LiveCheck(ctx, ip); err != nil {
+		d.Err = briefError(err)
+	} else {
+		d.Proto, d.Port, d.Cached = c.Proto, c.Port, c.Cached
+		for _, pt := range c.RU {
+			if hostingASNs[pt.ASN] {
+				count(&d.DC, pt.OK)
+			} else {
+				count(&d.Home, pt.OK)
+			}
+		}
+		for _, pt := range c.Control {
+			count(&d.Control, pt.OK)
+		}
+		d.Registry = "нет"
+		switch {
+		case c.Registry.Blocked:
+			d.Registry = "заблокирован"
+		case c.Registry.Whitelisted():
+			d.Registry = "в белом списке"
+		}
+		d.failed = atlasFailed(c)
+	}
+	if s, err := a.SubnetOf(ctx, ip); err == nil {
+		d.Subnet = s.StatusText
+		if s.Cut != nil {
+			d.Cut, d.CutRed = s.Cut.Words(), s.Cut.Seen
+		}
+	}
+	return d
+}
+
+func atlasFailed(c redatlas.Check) []string {
+	var out []string
+	for _, pt := range c.RU {
+		if !pt.OK && !hostingASNs[pt.ASN] {
+			out = append(out, fmt.Sprintf("AS%d %s: %s (атлас)", pt.ASN, pt.City, orDefault(c.Proto, "tcp")))
+		}
+	}
+	return out
+}
+
+// addAtlas puts Red Atlas's points into the pool: its home points with the
+// home probes and its points abroad with the control.
+func addAtlas(d *ExternalDetail, a *AtlasDetail) {
+	if a == nil {
+		return
+	}
+	d.Atlas = a
+	if a.Err != "" {
+		return
+	}
+	home := Reach{Reached: d.home.Reached + a.Home[0], Total: d.home.Total + a.Home[1]}
+	d.Target, d.Datacenters = home, false
+	if home.Total < minHomeProbes {
+		d.Target = Reach{Reached: home.Reached + d.dc.Reached, Total: home.Total + d.dc.Total}
+		d.Datacenters = true
+	}
+	d.Control.Reached += a.Control[0]
+	d.Control.Total += a.Control[1]
+	d.Failed = append(d.Failed, a.failed...)
+	sort.Strings(d.Failed)
 }
 
 // pairOutcomes lines the UDP answers up with the ping ones. Globalping returns
@@ -238,6 +470,7 @@ func judgeExternal(country string, ping, udp []globalping.Outcome) ExternalDetai
 	sort.Strings(d.Failed)
 
 	d.Target, d.Control = home, abroad
+	d.home, d.dc = home, dc
 	if home.Total < minHomeProbes {
 		d.Target = Reach{Reached: home.Reached + dc.Reached, Total: home.Total + dc.Total}
 		d.Datacenters = true
