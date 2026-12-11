@@ -95,6 +95,11 @@ type Device struct {
 	// its app sends. It stays when the device registers again.
 	Label string `json:"label,omitempty"`
 
+	// Keep marks a device the operator counts as their own: forgetting every
+	// device at once leaves it. Like Label it stays when the device registers
+	// again, and it goes with the list to the next server.
+	Keep bool `json:"keep,omitempty"`
+
 	// LastSeen is when the device last completed a handshake, or when it
 	// enrolled if it has not yet.
 	LastSeen int64 `json:"last_seen"`
@@ -420,6 +425,52 @@ func (r *Registry) SetLabel(id, label string) (Device, error) {
 		return r.devices[i], nil
 	}
 	return Device{}, ErrUnknownDevice
+}
+
+// SetKeep marks a device as one to keep, or takes the mark off. It saves at
+// once.
+func (r *Registry) SetKeep(id string, keep bool) (Device, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.devices {
+		if r.devices[i].ID != id {
+			continue
+		}
+		before := r.devices[i].Keep
+		r.devices[i].Keep = keep
+		if err := r.saveLocked(); err != nil {
+			r.devices[i].Keep = before
+			return Device{}, err
+		}
+		return r.devices[i], nil
+	}
+	return Device{}, ErrUnknownDevice
+}
+
+// RemoveWhere takes every device drop picks off the list in one save, and
+// returns them. If saving fails nothing has changed.
+func (r *Registry) RemoveWhere(drop func(Device) bool) ([]Device, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before := r.devices
+	next := make([]Device, 0, len(r.devices))
+	var gone []Device
+	for _, d := range r.devices {
+		if drop(d) {
+			gone = append(gone, d)
+			continue
+		}
+		next = append(next, d)
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	r.devices = next
+	if err := r.saveLocked(); err != nil {
+		r.devices = before
+		return nil, err
+	}
+	return gone, nil
 }
 
 // Touch records that the device with this key has just been seen. It only marks

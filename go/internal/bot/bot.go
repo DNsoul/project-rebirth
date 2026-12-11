@@ -442,6 +442,36 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 	case "rv":
 		edit(b.confirmRevoke(ctx, arg))
 
+	case "kp":
+		id, on, _ := strings.Cut(arg, ":")
+		resp, err := b.Devices.Control(ctx, node.ControlRequest{Op: node.OpKeep, ID: id, Keep: on == "1"})
+		switch {
+		case err != nil:
+			notice = "Не получилось: узел не отвечает."
+		case !resp.OK && resp.Missing:
+			notice = "Этого устройства уже нет в списке."
+		case !resp.OK:
+			notice = "Не получилось: " + firstLine(resp.Error)
+		case on == "1":
+			notice = "В избранном: «Забыть все» его не тронет."
+		default:
+			notice = "Убрано из избранного."
+		}
+		edit(b.deviceView(ctx, id))
+
+	case "fa":
+		edit(b.confirmForgetAll(ctx))
+	case "fa!":
+		if b.Manager.Snapshot().Moving {
+			notice = "Идёт переезд. Решения об устройствах — через пару минут, на новом сервере."
+			return
+		}
+		resp, err := b.Devices.Control(ctx, node.ControlRequest{Op: node.OpForgetAll})
+		notice = forgetAllText(resp, err)
+		v := b.devicesView(ctx, 0)
+		v.text = notice + "\n\n" + v.text
+		edit(v)
+
 	case "mv":
 		edit(confirmView("Переехать на новый сервер сейчас? Приложения переключатся сами, связь пропадёт на несколько секунд.",
 			"Да, переехать", "mv!:"+nonce(), "m:server"))

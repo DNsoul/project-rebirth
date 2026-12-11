@@ -616,7 +616,7 @@ func TestEveryButtonFitsTelegramsLimit(t *testing.T) {
 	if _, err := r.srv.Approve(idOf(1), r.now); err != nil {
 		t.Fatal(err)
 	}
-	views = append(views, r.bot.devicesView(ctx, 0), r.bot.staleView(ctx, 0), r.bot.deviceView(ctx, idOf(1)))
+	views = append(views, r.bot.devicesView(ctx, 0), r.bot.staleView(ctx, 0), r.bot.deviceView(ctx, idOf(1)), r.bot.confirmForgetAll(ctx))
 	r.mgr.snap.Provider = "cherry"
 	views = append(views, r.bot.paymentReminder(cloud.Account{NextPayment: r.now.Add(time.Hour)}))
 	for _, v := range views {
@@ -695,5 +695,92 @@ func TestChangesOfTheWayOutAreToldInWords(t *testing.T) {
 		if got := eventText(lifecycle.Event{Kind: lifecycle.EventExit, Exit: state}); !strings.Contains(got, want) {
 			t.Errorf("%s: %q", state, got)
 		}
+	}
+}
+
+func TestForgettingEveryoneAsksFirstAndKeepsTheFavourites(t *testing.T) {
+	r := newRig(t)
+	for i := byte(1); i <= 3; i++ {
+		r.ask(t, i, 0x10+i, fmt.Sprintf("dev%d", i))
+		if _, err := r.srv.Approve(idOf(i), r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+
+	// A favourite is marked from its card, and the card says so.
+	r.bot.handle(ctx, press(owner, "kp:"+idOf(2)+":1"))
+	_, edits, answers := r.api.snapshot()
+	if !strings.HasPrefix(edits[0].text, keepMark+" dev2") || answers[0] != "В избранном: «Забыть все» его не тронет." {
+		t.Fatalf("after marking: card %q, notice %q", edits[0].text, answers[0])
+	}
+	if edits[0].kb[1][0].Data != "kp:"+idOf(2)+":0" {
+		t.Fatalf("the card offers %+v, want to take the mark off", edits[0].kb[1])
+	}
+	if v := r.bot.devicesView(ctx, 0); !strings.Contains(v.text, keepMark+" dev2") || strings.Contains(v.text, keepMark+" dev1") {
+		t.Fatalf("the list does not mark the favourite: %q", v.text)
+	}
+
+	// Asked first, nothing happens yet.
+	r.bot.handle(ctx, press(owner, "fa"))
+	_, edits, _ = r.api.snapshot()
+	confirm := edits[len(edits)-1]
+	if !strings.Contains(confirm.text, "Забыть 2 устройства?") || !strings.Contains(confirm.text, "Останутся избранные ("+keepMark+"): 1.") {
+		t.Fatalf("confirmation = %q", confirm.text)
+	}
+	if confirm.kb[0][0].Data != "fa!" || confirm.kb[0][0].Style != telegram.StyleDanger {
+		t.Fatalf("confirmation buttons = %+v", confirm.kb)
+	}
+	if len(r.srv.Overview(r.now).Devices) != 3 {
+		t.Fatal("forgot before it was confirmed")
+	}
+
+	r.bot.handle(ctx, press(owner, "fa!"))
+	_, edits, answers = r.api.snapshot()
+	if answers[len(answers)-1] != "Забыто 2 устройства." || !strings.HasPrefix(edits[len(edits)-1].text, "Забыто 2 устройства.") {
+		t.Fatalf("after forgetting: notice %q, screen %q", answers[len(answers)-1], edits[len(edits)-1].text)
+	}
+	if o := r.srv.Overview(r.now); len(o.Devices) != 1 || o.Devices[0].ID != idOf(2) {
+		t.Fatalf("left = %+v", o.Devices)
+	}
+	// A forgotten device asks again and the owner is asked, not told it is refused.
+	if got := r.ask(t, 1, 0x11, "dev1"); got != proto.EnrollPending {
+		t.Fatalf("a forgotten device got %q", got)
+	}
+
+	// With only favourites left there is nobody to forget.
+	r.bot.handle(ctx, press(owner, "fa"))
+	_, edits, _ = r.api.snapshot()
+	if !strings.HasPrefix(edits[len(edits)-1].text, "Забывать некого") {
+		t.Fatalf("with only favourites: %q", edits[len(edits)-1].text)
+	}
+}
+
+func TestForgettingEveryoneWarnsWithoutFavouritesAndRefusesWithoutApprovalOrDuringAMove(t *testing.T) {
+	r := newRig(t)
+	r.ask(t, 1, 0x11, "phone")
+	if _, err := r.srv.Approve(idOf(1), r.now); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if v := r.bot.confirmForgetAll(ctx); !strings.Contains(v.text, "Забыть 1 устройство?") || !strings.Contains(v.text, "ваши устройства тоже отключатся") {
+		t.Fatalf("without favourites: %q", v.text)
+	}
+
+	r.mgr.set(func(s *lifecycle.Snapshot) { s.Moving = true })
+	r.bot.handle(ctx, press(owner, "fa!"))
+	if len(r.srv.Overview(r.now).Devices) != 1 {
+		t.Fatal("forgot during a move: the replacement would not know")
+	}
+	r.mgr.set(func(s *lifecycle.Snapshot) { s.Moving = false })
+
+	r.srv.Approval = false
+	if v := r.bot.confirmForgetAll(ctx); v.text != forgetApprovalOff {
+		t.Fatalf("with approval off the confirmation is %q", v.text)
+	}
+	r.bot.handle(ctx, press(owner, "fa!"))
+	_, _, answers := r.api.snapshot()
+	if answers[len(answers)-1] != forgetApprovalOff || len(r.srv.Overview(r.now).Devices) != 1 {
+		t.Fatalf("with approval off: notice %q, devices %d", answers[len(answers)-1], len(r.srv.Overview(r.now).Devices))
 	}
 }

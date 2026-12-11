@@ -18,6 +18,7 @@ var (
 	ErrNoRequest    = errors.New("this device is not waiting")
 	ErrNoRefusal    = errors.New("this device has not been refused")
 	ErrNoAccessList = errors.New("this server keeps no waiting list")
+	ErrApprovalOff  = errors.New("new devices are let in without the operator")
 )
 
 // RefusedError is a decision the registry could not carry out: the key belongs
@@ -181,6 +182,38 @@ func (s *Server) Forget(id string) error {
 		return ErrNoRefusal
 	}
 	return s.Access.Forget(id)
+}
+
+// ForgetAll takes every approved device off the list and out of the tunnel at
+// once, except those the operator keeps and the server's own check. Nothing is
+// refused: a forgotten device that asks again waits for the operator like a new
+// one. With approval off it would simply be let in again, so then nothing is
+// done.
+func (s *Server) ForgetAll() ([]Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Access == nil {
+		return nil, ErrNoAccessList
+	}
+	if !s.Approval {
+		return nil, ErrApprovalOff
+	}
+	selfTest := proto.Encode(SelfTestDeviceID())
+	gone, err := s.Registry.RemoveWhere(func(d Device) bool {
+		return !d.Keep && d.ID != selfTest && !s.preapproved(d.PublicKey)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range gone {
+		if k, err := ParseKey(d.PublicKey); err == nil {
+			if err := s.Peers.RemovePeer(k); err != nil {
+				s.log().Warn("could not remove a forgotten device from the tunnel", "error", err)
+			}
+		}
+	}
+	s.log().Info("the operator forgot every device but the kept ones", "forgotten", len(gone), "left", s.Registry.Len())
+	return gone, nil
 }
 
 // MarkNotified records that the operator has been told about these requests.

@@ -24,7 +24,7 @@ const AccessVersion = 1
 // Limits of the waiting list. The app is public, so anyone can ask; a cap and
 // an age limit keep a stranger from filling the list or the operator's chat.
 const (
-	DefaultMaxPending = 20
+	DefaultMaxPending = 50
 	DefaultPendingFor = 7 * 24 * time.Hour
 )
 

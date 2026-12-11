@@ -59,8 +59,8 @@ func TestTheDeviceListIsPagedAndNumbered(t *testing.T) {
 	if !strings.HasPrefix(first.text, "Устройства: 0 в сети из 10.\n") || strings.Count(first.text, "\n") != 8 {
 		t.Errorf("first page:\n%s", first.text)
 	}
-	if len(first.kb) != 4 || len(first.kb[0]) != 4 || len(first.kb[1]) != 4 ||
-		first.kb[2][0].Data != "dl:1" || first.kb[3][0].Data != "m:main" {
+	if len(first.kb) != 5 || len(first.kb[0]) != 4 || len(first.kb[1]) != 4 ||
+		first.kb[2][0].Data != "dl:1" || first.kb[3][0].Data != "fa" || first.kb[4][0].Data != "m:main" {
 		t.Errorf("first page buttons = %+v", first.kb)
 	}
 	if first.kb[0][0].Text != "1" || !strings.HasPrefix(first.kb[0][0].Data, "dv:") {
@@ -71,7 +71,7 @@ func TestTheDeviceListIsPagedAndNumbered(t *testing.T) {
 	if !strings.Contains(second.text, " 9 dev") || !strings.Contains(second.text, "10 dev") || strings.Contains(second.text, " 8 dev") {
 		t.Errorf("second page:\n%s", second.text)
 	}
-	if fmt.Sprint(data(second.kb)) != fmt.Sprint([]string{second.kb[0][0].Data, second.kb[0][1].Data, "dl:0", "m:main"}) {
+	if fmt.Sprint(data(second.kb)) != fmt.Sprint([]string{second.kb[0][0].Data, second.kb[0][1].Data, "dl:0", "fa", "m:main"}) {
 		t.Errorf("second page buttons = %v", data(second.kb))
 	}
 	if again := r.bot.devicesView(ctx, 7); again.text != second.text {
@@ -85,7 +85,7 @@ func TestDevicesNotSeenForAWeekAreFoldedAway(t *testing.T) {
 	r.now = r.now.Add(8 * 24 * time.Hour) // none of them has connected since
 
 	v := r.bot.devicesView(ctx, 0)
-	if v.text != "Устройства: 0 в сети из 10." || fmt.Sprint(data(v.kb)) != "[ds:0 m:main]" {
+	if v.text != "Устройства: 0 в сети из 10." || fmt.Sprint(data(v.kb)) != "[ds:0 fa m:main]" {
 		t.Errorf("all stale: %q %v", v.text, data(v.kb))
 	}
 	if v.kb[0][0].Text != "Давно не заходили · 10" {
@@ -182,7 +182,7 @@ func TestTheDeviceCardHasItsActions(t *testing.T) {
 	if !strings.HasPrefix(v.text, "dev01\n") || !strings.Contains(v.text, "Был          ни разу") {
 		t.Errorf("card:\n%s", v.text)
 	}
-	if fmt.Sprint(data(v.kb)) != fmt.Sprint([]string{"nm:" + idOf(1), "rv:" + idOf(1), "m:devices"}) {
+	if fmt.Sprint(data(v.kb)) != fmt.Sprint([]string{"nm:" + idOf(1), "rv:" + idOf(1), "kp:" + idOf(1) + ":1", "m:devices"}) {
 		t.Errorf("card buttons = %v", data(v.kb))
 	}
 	if gone := r.bot.deviceView(context.Background(), idOf(9)); !strings.Contains(gone.text, "уже нет") {

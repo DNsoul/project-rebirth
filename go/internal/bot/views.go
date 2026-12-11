@@ -163,6 +163,59 @@ func (b *Bot) confirmRevoke(ctx context.Context, id string) view {
 	return view{text: "Этого устройства уже нет в списке.", kb: telegram.Keyboard{{btn("К устройствам", "m:devices")}}}
 }
 
+// confirmForgetAll asks before every device but the kept ones is forgotten,
+// and says what that means for the people using them.
+func (b *Bot) confirmForgetAll(ctx context.Context) view {
+	back := telegram.Keyboard{{btn("‹ Устройства", "m:devices")}}
+	o, err := b.overview(ctx)
+	if err != nil {
+		return view{text: "Список устройств сейчас не читается: " + firstLine(err.Error()), kb: back}
+	}
+	if !o.Approval {
+		return view{text: forgetApprovalOff, kb: back}
+	}
+	kept := 0
+	for _, d := range o.Devices {
+		if d.Keep {
+			kept++
+		}
+	}
+	gone := len(o.Devices) - kept
+	if gone == 0 {
+		return view{text: "Забывать некого: все устройства в избранном.", kb: back}
+	}
+	text := fmt.Sprintf("Забыть %d %s? Они отключатся сразу. Чтобы вернуться, человеку нужно снова нажать «Подключить» "+
+		"и назвать вам код из приложения: заявка с тем же кодом придёт сюда.\n\n",
+		gone, plural(gone, "устройство", "устройства", "устройств"))
+	if kept > 0 {
+		text += fmt.Sprintf("Останутся избранные (%s): %d.", keepMark, kept)
+	} else {
+		text += "Избранных нет: ваши устройства тоже отключатся. Отметить своё можно в его карточке."
+	}
+	return view{text: text, kb: telegram.Keyboard{{
+		telegram.Button{Text: "Забыть", Data: "fa!", Style: telegram.StyleDanger},
+		btn("Отмена", "m:devices"),
+	}}}
+}
+
+const forgetApprovalOff = "Сейчас новые устройства входят без одобрения: забытые тут же зарегистрируются снова. " +
+	"Сначала включите одобрение: awgctl update -approval on."
+
+// forgetAllText says how forgetting every device came out.
+func forgetAllText(resp node.ControlResponse, err error) string {
+	switch {
+	case err != nil:
+		return "Не получилось: узел не отвечает (" + firstLine(err.Error()) + ")."
+	case !resp.OK && resp.Reason == node.ReasonApprovalOff:
+		return forgetApprovalOff
+	case !resp.OK:
+		return "Не получилось: " + firstLine(resp.Error)
+	case resp.Count == 0:
+		return "Забывать было некого."
+	}
+	return fmt.Sprintf("Забыто %d %s.", resp.Count, plural(resp.Count, "устройство", "устройства", "устройств"))
+}
+
 func (b *Bot) requestsView(ctx context.Context) view {
 	o, err := b.overview(ctx)
 	if err != nil {

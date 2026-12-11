@@ -325,3 +325,97 @@ func TestABrokenAccessListIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// approved lets devices in the way the operator does: they ask, then are
+// approved.
+func (r *rig) approved(t *testing.T, ids ...byte) {
+	t.Helper()
+	for _, id := range ids {
+		wantReason(t, r.ask(t, id, 0x10+id, "dev"), proto.EnrollPending)
+		if _, err := r.srv.Approve(idString(id), r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestForgettingEveryoneLeavesTheKeptOnesAndTheServersOwnCheck(t *testing.T) {
+	r := approvalRig(t)
+	r.srv.Preapproved = []string{keyString(0x55)}
+	req := request(0, 0x55, "selftest", r.now)
+	req.DeviceID = proto.Encode(SelfTestDeviceID())
+	blob, err := req.Seal(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.srv.Handle(peerAddr, []byte(blob)) == nil {
+		t.Fatal("the server's own check got no answer")
+	}
+	r.approved(t, 1, 2, 3)
+	if _, err := r.reg.SetKeep(idString(2), true); err != nil {
+		t.Fatal(err)
+	}
+
+	gone, err := r.srv.ForgetAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gone) != 2 {
+		t.Fatalf("forgot %d devices, want 2: %+v", len(gone), gone)
+	}
+	if r.tunnel.has(0x11) || r.tunnel.has(0x13) || !r.tunnel.has(0x12) || !r.tunnel.has(0x55) {
+		t.Fatal("the tunnel does not match: forgotten ones must be out, the kept one and the check in")
+	}
+	o := r.srv.Overview(r.now)
+	if len(o.Devices) != 1 || o.Devices[0].ID != idString(2) || !o.Devices[0].Keep || o.Service != 1 {
+		t.Fatalf("overview after forgetting = %+v", o)
+	}
+
+	// Nobody is refused: a forgotten device asks again and waits for the
+	// operator, with its old address free for it or anybody.
+	wantReason(t, r.ask(t, 1, 0x11, "dev"), proto.EnrollPending)
+	if len(o.Denied) != 0 {
+		t.Fatalf("forgetting refused somebody: %+v", o.Denied)
+	}
+	// The kept one still works as before.
+	wantAddress(t, r.ask(t, 2, 0x12, "dev"))
+}
+
+func TestForgettingEveryoneNeedsApproval(t *testing.T) {
+	r := approvalRig(t)
+	r.approved(t, 1)
+	r.srv.Approval = false
+	if _, err := r.srv.ForgetAll(); !errors.Is(err, ErrApprovalOff) {
+		t.Fatalf("err = %v, want ErrApprovalOff", err)
+	}
+	if r.reg.Len() != 1 || !r.tunnel.has(0x11) {
+		t.Fatal("devices were forgotten although they would just come back")
+	}
+}
+
+func TestTheKeepMarkStaysWithANewKeyAndOverARestart(t *testing.T) {
+	r := approvalRig(t)
+	r.approved(t, 1)
+	if _, err := r.reg.SetKeep(idString(1), true); err != nil {
+		t.Fatal(err)
+	}
+	// Reinstalled: a new key, approved again.
+	wantReason(t, r.ask(t, 1, 0x33, "dev"), proto.EnrollPending)
+	if _, err := r.srv.Approve(idString(1), r.now); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := r.reg.Lookup(idString(1))
+	if !ok || !d.Keep || d.PublicKey != keyString(0x33) {
+		t.Fatalf("after a key change = %+v", d)
+	}
+
+	again, err := LoadRegistry(r.reg.path, testPool(t), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := again.Lookup(idString(1)); !ok || !d.Keep {
+		t.Fatalf("after a restart = %+v", d)
+	}
+	if _, err := r.reg.SetKeep(idString(9), true); !errors.Is(err, ErrUnknownDevice) {
+		t.Fatalf("marking an unknown device: %v", err)
+	}
+}

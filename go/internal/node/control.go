@@ -45,6 +45,9 @@ const (
 
 	OpUsageReset = "usage-reset" // forget the traffic history and start counting again
 
+	OpKeep      = "keep"       // mark device ID as the operator's own (Keep), or take the mark off
+	OpForgetAll = "forget-all" // forget every approved device but the kept ones; Count says how many went
+
 	OpDirect       = "direct"        // the operator's list of sites sent direct
 	OpDirectAdd    = "direct-add"    // put Name on the list
 	OpDirectRemove = "direct-remove" // take Name off the list
@@ -68,6 +71,7 @@ type ControlRequest struct {
 	Site   string   `json:"site,omitempty"`   // OpUsage: report on this site
 	Label  string   `json:"label,omitempty"`  // OpRename
 	Name   string   `json:"name,omitempty"`   // OpDirectAdd, OpDirectRemove
+	Keep   bool     `json:"keep,omitempty"`   // OpKeep
 }
 
 // ControlResponse is the answer. Error is set when the operation did not
@@ -83,7 +87,12 @@ type ControlResponse struct {
 	Name     string           `json:"name,omitempty"` // the device acted on, or the site as listed
 	Usage    *UsageView       `json:"usage,omitempty"`
 	Direct   []string         `json:"direct,omitempty"` // the list after an OpDirect*
+	Count    int              `json:"count,omitempty"`  // OpForgetAll: devices forgotten
 }
+
+// ReasonApprovalOff is the Reason OpForgetAll gives when new devices are let in
+// without the operator: forgetting them would only have them register again.
+const ReasonApprovalOff = "approval-off"
 
 // UsageView is a traffic report with the devices' names and codes, by id.
 // A device that has since been removed has no entry.
@@ -190,6 +199,17 @@ func (c *Controller) Handle(req ControlRequest) ControlResponse {
 	case OpRename:
 		d, err := c.Srv.Registry.SetLabel(req.ID, req.Label)
 		return answer(d.Shown(), err)
+	case OpKeep:
+		d, err := c.Srv.Registry.SetKeep(req.ID, req.Keep)
+		return answer(d.Shown(), err)
+	case OpForgetAll:
+		gone, err := c.Srv.ForgetAll()
+		if errors.Is(err, enroll.ErrApprovalOff) {
+			return ControlResponse{Error: err.Error(), Reason: ReasonApprovalOff}
+		}
+		r := answer("", err)
+		r.Count = len(gone)
+		return r
 	case OpUsageReset:
 		if c.Usage == nil {
 			return ControlResponse{Error: "traffic is not counted on this server"}

@@ -65,6 +65,18 @@ func columns(rows [][]string, widths ...int) string {
 // or else the app's, with nothing in it that could break a message.
 func shownName(d node.DeviceView) string { return deviceName(d.Shown()) }
 
+// keepMark stands before the name of a device the operator keeps: forgetting
+// every device leaves it.
+const keepMark = "★"
+
+// keptName is the name with the mark, for the lists and the card.
+func keptName(d node.DeviceView) string {
+	if d.Keep {
+		return keepMark + " " + shownName(d)
+	}
+	return shownName(d)
+}
+
 // lastSeen is when the device was last heard from, zero if never.
 func lastSeen(d node.DeviceView) time.Time {
 	t := d.LastHandshake
@@ -163,7 +175,7 @@ func numberRows(first int, devices []node.DeviceView) telegram.Keyboard {
 func deviceRows(first int, devices []node.DeviceView, now time.Time, when func(node.DeviceView, time.Time) string) string {
 	rows := make([][]string, 0, len(devices))
 	for i, d := range devices {
-		rows = append(rows, []string{strconv.Itoa(first + i), shownName(d), d.Code, when(d, now)})
+		rows = append(rows, []string{strconv.Itoa(first + i), keptName(d), d.Code, when(d, now)})
 	}
 	return columns(rows, -2, 16, 4, 6)
 }
@@ -252,7 +264,7 @@ func (b *Bot) devicesView(ctx context.Context, page int) view {
 	if len(nav) > 0 {
 		kb = append(kb, nav)
 	}
-	kb = append(kb, backRow)
+	kb = append(kb, []telegram.Button{btn("Забыть все устройства…", "fa")}, backRow)
 
 	if len(shown) == 0 {
 		return view{text: head, kb: kb}
@@ -362,9 +374,14 @@ func (b *Bot) deviceView(ctx context.Context, id string) view {
 			block = "\n\n" + columns(sites, 19, -7)
 		}
 	}
-	text := shownName(d) + "\n" + telegram.Mono(columns(rows, 12, 18)+block) + legend
+	text := keptName(d) + "\n" + telegram.Mono(columns(rows, 12, 18)+block) + legend
+	keep := btn("☆ В избранное", "kp:"+id+":1")
+	if d.Keep {
+		keep = btn(keepMark+" Убрать из избранного", "kp:"+id+":0")
+	}
 	return view{text: text, kb: telegram.Keyboard{
 		{btn("Переименовать", "nm:"+id), btn("Отозвать", "rv:"+id)},
+		{keep},
 		{btn("‹ Устройства", "m:devices")},
 	}}
 }
