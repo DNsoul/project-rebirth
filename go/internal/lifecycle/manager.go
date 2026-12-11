@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -306,6 +307,7 @@ func (m *Manager) Tick(ctx context.Context) error {
 	m.noteAccount(now)
 	m.maybeHeavy(ctx, now)
 	m.maybeStatus(ctx, now)
+	m.syncRoutes(ctx)
 	m.maybeHeartbeat(ctx, now)
 	m.maybeReconcile(ctx, now)
 	return nil
@@ -617,6 +619,55 @@ func (m *Manager) maybeHeartbeat(ctx context.Context, now time.Time) {
 	m.log().Info("republished the configuration", "seq", seq)
 	m.behind = true
 	_ = m.J.Update(func(j *Journal) { j.LastHeartbeatAt = now.Unix() })
+}
+
+// syncRoutes makes the published configuration route what the policy asks
+// for: Discord's networks in or out. It is called when the operator changes
+// the policy and at every pass, so a publication that failed is tried again;
+// when the saved configuration already agrees it costs one small file read.
+//
+// Like the heartbeat, it publishes only while this server is the one that is
+// published. The saved copy is rewritten after the publication succeeds, so
+// the heartbeat never puts the old routes back.
+func (m *Manager) syncRoutes(ctx context.Context) {
+	raw, err := m.Host.ReadBody()
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	body, err := fleet.ParseBody(raw)
+	if err != nil {
+		return
+	}
+	want := withDiscordFor(m.Cfg, body.AllowedIPs)
+	if slices.Equal(want, body.AllowedIPs) {
+		return
+	}
+
+	current, _, err := m.Pub.Current(ctx)
+	if err != nil {
+		m.log().Warn("routes not republished: cannot read what is published", "error", err)
+		return
+	}
+	if endpointHost(current.Endpoint) != m.Cfg.IP {
+		return
+	}
+
+	body.AllowedIPs = want
+	seq, err := m.Pub.PublishConfig(ctx, body)
+	if err != nil {
+		m.log().Warn("could not republish the configuration with the new routes", "error", err)
+		return
+	}
+	m.behind = true
+	out, err := body.Marshal()
+	if err == nil {
+		err = m.Host.WriteBody(out)
+	}
+	if err != nil {
+		m.log().Warn("the new routes are published but could not be saved", "error", err)
+	}
+	m.log().Info("republished the configuration with the new routes", "seq", seq,
+		"discord_voice", m.Cfg.Policy.DiscordVoice, "routes", len(want))
 }
 
 // maybeReconcile compares the places the files are kept and brings the one that

@@ -77,6 +77,13 @@ type Policy struct {
 	// in is never the way out (see package egress). It goes to every
 	// replacement with the rest of the policy.
 	Exit string `json:"exit,omitempty"`
+
+	// DiscordVoice sends Discord's own networks through the tunnel by address.
+	// Its voice goes to addresses that no name resolves to, so without this a
+	// call leaves over the device's own connection. The published
+	// configuration follows it at once and every replacement keeps it; the
+	// apps pick it up when they next connect.
+	DiscordVoice bool `json:"discord_voice,omitempty"`
 }
 
 // ExitMode is Exit as the node takes it.

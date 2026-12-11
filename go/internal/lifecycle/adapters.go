@@ -278,12 +278,24 @@ func (h *SystemHost) WriteBody(body []byte) error {
 
 // PlanFunc returns the function the engine uses to prepare split routing for a
 // new server. It refreshes the address set from RIPE, which is what keeps it
-// current: every new server starts with a fresh one.
+// current: every new server starts with a fresh one. Discord's networks are
+// added when the policy asks for them, as it stands at the time of the move.
 func PlanFunc(cfg *Config, logf func(string, ...any)) func(context.Context) (*splitplan.Plan, error) {
 	return func(ctx context.Context) (*splitplan.Plan, error) {
-		return splitplan.Prepare(ctx, splitplan.Sources{
+		plan, err := splitplan.Prepare(ctx, splitplan.Sources{
 			CacheDir: cfg.Data(),
 			RulesDir: DefaultRulesDir,
 		}, logf)
+		if err != nil {
+			return nil, err
+		}
+		plan.AllowedIPs = withDiscordFor(cfg, plan.AllowedIPs)
+		return plan, nil
 	}
+}
+
+// withDiscordFor is allowed with Discord's networks in or out, as the policy
+// stands now.
+func withDiscordFor(cfg *Config, allowed []string) []string {
+	return splitplan.WithDiscord(allowed, cfg.Policy.DiscordVoice)
 }

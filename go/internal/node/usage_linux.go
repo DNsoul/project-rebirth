@@ -128,6 +128,11 @@ func (n *Node) classifier() usage.Classifier {
 			c.Telegram = append(c.Telegram, p)
 		}
 	}
+	for _, s := range DiscordNets {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			c.Discord = append(c.Discord, p)
+		}
+	}
 	return c
 }
 

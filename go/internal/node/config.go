@@ -220,6 +220,23 @@ var TelegramNets = []string{
 	"185.76.151.0/24",
 }
 
+// DiscordNets are where Discord's voice goes. A call is set up through names,
+// but the voice itself goes to an address the voice server hands out, so the
+// resolver never sees it: the clients route these by address when the
+// operator turns Discord voice on, and the traffic count names what goes
+// there.
+//
+// Most of it now runs on Cloudflare (Discord's blog, June 2026: more than 80%
+// of voice and video). Calls seen on 2026-11-28 went to 104.29.146-159.x,
+// inside 104.29.128.0/18, which is outside Cloudflare's published ranges for
+// websites, so sites sent direct are not pulled back through the server. The
+// other three are Discord's own networks (RIPE maintainer
+// lir-us-discord1-1-MNT), for what is left on its own servers.
+var DiscordNets = []string{
+	"104.29.128.0/18",
+	"66.22.192.0/18", "195.62.89.0/24", "188.244.120.0/24",
+}
+
 // Paths of the files the resolver reads, on the server.
 const (
 	DefaultRUSetPath       = "/var/lib/awgnode/ru4.txt"

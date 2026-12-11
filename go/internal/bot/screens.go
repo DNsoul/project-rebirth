@@ -465,13 +465,13 @@ func exitShort(want egress.Mode, st *egress.Status) string {
 	return "включаю WARP"
 }
 
-func (b *Bot) settingsView() view { return b.settingsViewWith(nil, nil, nil) }
+func (b *Bot) settingsView() view { return b.settingsViewWith(nil, nil, nil, nil) }
 
 // settingsViewWith draws the switches, as given when one has just been
 // changed: the manager applies it a moment later.
-func (b *Bot) settingsViewWith(age, block *bool, exit *egress.Mode) view {
+func (b *Bot) settingsViewWith(age, block *bool, exit *egress.Mode, discord *bool) view {
 	s := b.Manager.Snapshot()
-	autoAge, autoBlock, exitWant := s.AutoAge, s.AutoBlock, s.ExitWant
+	autoAge, autoBlock, exitWant, voice := s.AutoAge, s.AutoBlock, s.ExitWant, s.DiscordVoice
 	if age != nil {
 		autoAge = *age
 	}
@@ -481,10 +481,14 @@ func (b *Bot) settingsViewWith(age, block *bool, exit *egress.Mode) view {
 	if exit != nil {
 		exitWant = *exit
 	}
+	if discord != nil {
+		voice = *discord
+	}
 	rows := [][]string{
 		{"Автопереезд", onOff(autoAge)},
 		{"При блокировке", onOff(autoBlock)},
 		{"WARP", onOff(exitWant == egress.WARP)},
+		{"Голос Discord", onOff(voice)},
 	}
 	if autoAge && age == nil && !s.NextAutoMove.IsZero() {
 		rows = append(rows[:1], append([][]string{{"Следующий", "около " + b.day(s.NextAutoMove)}}, rows[1:]...)...)
@@ -501,7 +505,7 @@ func (b *Bot) settingsViewWith(age, block *bool, exit *egress.Mode) view {
 	}
 	return view{text: text, kb: telegram.Keyboard{
 		{btn("Автопереезд", flip("pa", autoAge)), btn("При блокировке", flip("pb", autoBlock))},
-		{btn("WARP", flip("px", exitWant == egress.WARP))},
+		{btn("WARP", flip("px", exitWant == egress.WARP)), btn("Голос Discord", flip("pd", voice))},
 		{btn("Проверить доступ из России", "ck")},
 		{btn("‹ Сервер", "m:server")},
 	}}

@@ -236,12 +236,32 @@ func TestSettingsShowTheSwitchesAndFlipThem(t *testing.T) {
 	r := newRig(t)
 	r.mgr.set(func(s *lifecycle.Snapshot) { s.NextAutoMove = r.now.Add(5 * 24 * time.Hour) })
 	v := r.bot.settingsView()
-	for _, want := range []string{"Автопереезд    вкл", "Следующий      около ", "При блокировке выкл", "WARP           выкл"} {
+	for _, want := range []string{"Автопереезд    вкл", "Следующий      около ", "При блокировке выкл", "WARP           выкл", "Голос Discord  выкл"} {
 		if !strings.Contains(v.text, want) {
 			t.Errorf("settings lack %q:\n%s", want, v.text)
 		}
 	}
-	if fmt.Sprint(data(v.kb)) != "[pa:off pb:on px:on ck m:server]" {
+	if fmt.Sprint(data(v.kb)) != "[pa:off pb:on px:on pd:on ck m:server]" {
 		t.Errorf("settings buttons = %v", data(v.kb))
+	}
+}
+
+func TestDiscordVoiceIsSwitchedAtOnceAndTheMenuShowsWhatItWillBe(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.bot.handle(ctx, press(owner, "pd:on"))
+	if len(r.mgr.actions) != 1 {
+		t.Fatalf("actions = %+v", r.mgr.actions)
+	}
+	a := r.mgr.actions[0]
+	if a.Kind != lifecycle.ActPolicy || a.Discord == nil || !*a.Discord || a.Exit != nil || a.AutoAge != nil || a.AutoBlock != nil {
+		t.Fatalf("action = %+v", a)
+	}
+	_, edits, answers := r.api.snapshot()
+	if len(edits) == 0 || !strings.Contains(edits[0].text, "Голос Discord  вкл") || !strings.Contains(fmt.Sprint(data(edits[0].kb)), "pd:off") {
+		t.Fatalf("menu after the press = %+v", edits)
+	}
+	if !strings.Contains(fmt.Sprint(answers), "пойдёт через сервер, когда устройство переподключится") {
+		t.Errorf("notice = %v", answers)
 	}
 }

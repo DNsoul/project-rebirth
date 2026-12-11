@@ -26,6 +26,7 @@ type Snapshot struct {
 	Why          string
 	AutoAge      bool
 	AutoBlock    bool
+	DiscordVoice bool
 	NextAutoMove time.Time // zero when moves by age are off
 	CertDaysLeft int
 	LastMove     *MoveSummary
@@ -86,6 +87,7 @@ type Action struct {
 	AutoAge   *bool        // ActPolicy
 	AutoBlock *bool        // ActPolicy
 	Exit      *egress.Mode // ActPolicy
+	Discord   *bool        // ActPolicy
 
 	// Done is told the outcome, on the manager's goroutine. It must not block.
 	Done func(Result)
@@ -232,6 +234,9 @@ func (m *Manager) Apply(ctx context.Context, a Action) {
 		if a.Exit != nil {
 			p.Exit = string(*a.Exit)
 		}
+		if a.Discord != nil {
+			p.DiscordVoice = *a.Discord
+		}
 		if err := p.Normalize(); err != nil {
 			done(Result{Err: err})
 			return
@@ -245,10 +250,13 @@ func (m *Manager) Apply(ctx context.Context, a Action) {
 				return
 			}
 		}
-		m.log().Info("the operator changed the policy", "auto_age", p.AutoAge, "auto_block", p.AutoBlock, "exit", p.ExitMode())
+		m.log().Info("the operator changed the policy", "auto_age", p.AutoAge, "auto_block", p.AutoBlock,
+			"exit", p.ExitMode(), "discord_voice", p.DiscordVoice)
 		m.statusDue = true
-		// The node is told at once rather than at the next pass.
+		// The node is told at once rather than at the next pass, and so are
+		// the apps. A publication that fails now is retried at every pass.
 		m.syncExit()
+		m.syncRoutes(ctx)
 		done(Result{})
 
 	case ActCheck:
@@ -329,6 +337,7 @@ func (m *Manager) publishSnapshot(ctx context.Context) {
 		Why:          m.why,
 		AutoAge:      m.Cfg.Policy.AutoAge,
 		AutoBlock:    m.Cfg.Policy.AutoBlock,
+		DiscordVoice: m.Cfg.Policy.DiscordVoice,
 		CertDaysLeft: m.Cfg.CertDaysLeft(now),
 		LastMove:     SummaryOf(j.Latest()),
 		Watch:        m.watchSummary(),

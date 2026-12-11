@@ -30,6 +30,11 @@ const (
 	// route through the tunnel by address rather than by name.
 	SiteTelegram = "Telegram"
 
+	// SiteDiscordVoice is traffic to Discord's own networks, which the
+	// clients route through the tunnel by address when the operator has
+	// turned Discord voice on: mostly calls.
+	SiteDiscordVoice = "Discord, голос"
+
 	// SiteUnknown is traffic to a stand-in whose name is not known: handed out
 	// before names were kept, and still used by a connection opened then.
 	SiteUnknown = "неизвестно"

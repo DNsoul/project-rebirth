@@ -503,7 +503,7 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 		notice = b.act(chat, a, "")
 		// The manager applies it a moment later; the menu is drawn from the
 		// change itself, so it does not show the state from before.
-		edit(b.settingsViewWith(a.AutoAge, a.AutoBlock, nil))
+		edit(b.settingsViewWith(a.AutoAge, a.AutoBlock, nil, nil))
 
 	case "px":
 		edit(confirmExit(arg == "on"))
@@ -516,7 +516,16 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 		}
 		notice = b.act(chat, lifecycle.Action{Kind: lifecycle.ActPolicy, ID: id, Exit: &mode},
 			"Принято. Выход переключится в течение минуты, напишу, когда получится.")
-		edit(b.settingsViewWith(nil, nil, &mode))
+		edit(b.settingsViewWith(nil, nil, &mode, nil))
+
+	case "pd":
+		on := arg == "on"
+		accepted := "Принято. Голос Discord пойдёт напрямую, когда устройство переподключится."
+		if on {
+			accepted = "Принято. Голос Discord пойдёт через сервер, когда устройство переподключится."
+		}
+		notice = b.act(chat, lifecycle.Action{Kind: lifecycle.ActPolicy, Discord: &on}, accepted)
+		edit(b.settingsViewWith(nil, nil, nil, &on))
 
 	case "ck":
 		notice = b.act(chat, lifecycle.Action{Kind: lifecycle.ActCheck}, "Проверяю, это займёт до минуты…")

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,6 +81,25 @@ type Logf func(format string, args ...any)
 // available. It is the list as of this writing; the apps connect to these
 // addresses directly, so a stale list degrades gradually rather than at once.
 var TelegramFallback = node.TelegramNets
+
+// WithDiscord returns allowed with Discord's networks added (on) or taken out
+// (off), keeping the rest in order. A full tunnel already carries everything
+// and is returned as it is.
+func WithDiscord(allowed []string, on bool) []string {
+	if slices.Contains(allowed, "0.0.0.0/0") {
+		return slices.Clone(allowed)
+	}
+	out := make([]string, 0, len(allowed)+len(node.DiscordNets))
+	for _, a := range allowed {
+		if !slices.Contains(node.DiscordNets, a) {
+			out = append(out, a)
+		}
+	}
+	if on {
+		out = append(out, node.DiscordNets...)
+	}
+	return out
+}
 
 // DefaultForceTunnel is written when the file does not exist.
 const DefaultForceTunnel = `# Сайты, которые всегда идут через туннель, даже если у них российский адрес.

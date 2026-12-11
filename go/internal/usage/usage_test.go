@@ -113,10 +113,11 @@ func TestEachAddressIsGivenItsSite(t *testing.T) {
 		},
 		Server:   []netip.Prefix{netip.MustParsePrefix("10.8.0.0/24"), netip.MustParsePrefix("198.18.0.1/32")},
 		Telegram: []netip.Prefix{netip.MustParsePrefix("149.154.160.0/20")},
+		Discord:  []netip.Prefix{netip.MustParsePrefix("66.22.192.0/18")},
 	}
 	for addr, want := range map[string]string{
 		"198.18.0.7": "YouTube", "198.18.3.3": SiteUnknown, "10.8.0.1": SiteServer,
-		"149.154.167.50": SiteTelegram, "8.8.8.8": SiteElsewhere,
+		"149.154.167.50": SiteTelegram, "66.22.243.17": SiteDiscordVoice, "8.8.8.8": SiteElsewhere,
 	} {
 		if got := c.Site(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("%s = %q, want %q", addr, got, want)

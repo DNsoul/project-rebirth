@@ -16,6 +16,10 @@ type Classifier struct {
 	// Telegram are the networks the clients route through the tunnel by
 	// address.
 	Telegram []netip.Prefix
+
+	// Discord are Discord's own networks, routed the same way when the
+	// operator turns Discord voice on.
+	Discord []netip.Prefix
 }
 
 // Site is what the address belongs to.
@@ -36,6 +40,11 @@ func (c Classifier) Site(remote netip.Addr) string {
 	for _, p := range c.Telegram {
 		if p.Contains(remote) {
 			return SiteTelegram
+		}
+	}
+	for _, p := range c.Discord {
+		if p.Contains(remote) {
+			return SiteDiscordVoice
 		}
 	}
 	return SiteElsewhere

@@ -303,6 +303,8 @@ func notDirect(site string) string {
 	switch site {
 	case usage.SiteTelegram:
 		return "Telegram идёт через сервер по адресам, а не по именам, поэтому напрямую его не пустить."
+	case usage.SiteDiscordVoice:
+		return "Голос Discord идёт через сервер по адресам, а не по именам. Выключается в настройках сервера."
 	case usage.SiteUnknown:
 		return "Имён этих сайтов сервер не знает, поэтому напрямую их не пустить."
 	case usage.SiteServer:
