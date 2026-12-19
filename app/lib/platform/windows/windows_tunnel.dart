@@ -63,16 +63,26 @@ String machineFolder() =>
 
 /// Makes [path] a folder only administrators and the system can open or change.
 /// ProgramData lets every user add files to a folder in it, and whoever makes the
-/// folder first owns it, so the owner is set too.
+/// folder first owns it, so the owner is set too. Throws when the system would
+/// not do it: the folder may then be open to others.
 Future<void> protectFolder(RunProcess run, String path) async {
+  Future<void> icacls(List<String> arguments) async {
+    final r = await run('icacls.exe', [path, ...arguments]);
+    if (r.exitCode != 0) {
+      throw StateError(
+        'the folder $path could not be closed to others: icacls '
+        '${arguments.first} ended with ${r.exitCode} ${'${r.stderr}'.trim()}',
+      );
+    }
+  }
+
   await Directory(path).create(recursive: true);
   // S-1-5-32-544 and S-1-5-18 are administrators and the system, by identifier,
   // so it works in every language of Windows.
-  await run('icacls.exe', [path, '/setowner', '*S-1-5-32-544']);
+  await icacls(['/setowner', '*S-1-5-32-544']);
   // Whatever the one who made it granted to himself goes.
-  await run('icacls.exe', [path, '/reset']);
-  await run('icacls.exe', [
-    path,
+  await icacls(['/reset']);
+  await icacls([
     '/inheritance:r',
     '/grant:r',
     '*S-1-5-32-544:(OI)(CI)F',
@@ -326,8 +336,13 @@ class WindowsTunnelDriver implements TunnelDriver {
       await Directory(confDir).create(recursive: true);
       return;
     }
-    await protectFolder(_run, confDir);
-    _aclDone = true;
+    try {
+      await protectFolder(_run, confDir);
+      _aclDone = true;
+    } on StateError catch (e) {
+      // Better a connection than none; it is tried again with the next one.
+      log?.call('$e');
+    }
   }
 
   /// Writes what the tunnel service has put in its log to the program's log, to

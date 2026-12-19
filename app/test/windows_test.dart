@@ -198,6 +198,18 @@ void main() {
       },
     );
 
+    test(
+      'a folder that could not be closed is not taken for a closed one',
+      () async {
+        calls.answer = (exe, args) =>
+            exe == 'icacls.exe' ? fail(5, 'Access is denied') : null;
+        await expectLater(
+          protectFolder(calls.run, '${dir.path}\\shut'),
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
+
     test('replaces a tunnel of the same name', () async {
       await driver.install(name: 'awgr-a', conf: 'one');
       calls.log.clear();
@@ -673,6 +685,17 @@ void main() {
         expect(c.of('icacls.exe').last, contains('/inheritance:r'));
       },
     );
+
+    test('a folder that could not be closed does not cost the task', () async {
+      final c = Calls()
+        ..answer = (exe, args) =>
+            exe == 'icacls.exe' ? fail(5, 'Access is denied') : null;
+      await expectLater(
+        WindowsBootGuard(run: c.run, dataDir: dir.path).ensureInstalled(),
+        throwsA(isA<StateError>()),
+      );
+      expect(c.ran('schtasks.exe', '/Create'), isTrue);
+    });
 
     test('a task that could not be made is not passed over', () async {
       final c = Calls()

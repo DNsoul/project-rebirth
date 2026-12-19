@@ -128,7 +128,6 @@ class WindowsBootGuard {
   final String _dataDir;
 
   Future<void> ensureInstalled() async {
-    await protectFolder(_run, _dataDir);
     // schtasks takes at most 261 characters here. There are no double quotes in
     // the command, so nothing on the way has to be told about them.
     final windows = Platform.environment['SystemRoot'] ?? r'C:\Windows';
@@ -159,5 +158,7 @@ class WindowsBootGuard {
     // Versions before 1.4.8 kept the script here. The task no longer runs it.
     final old = File('$_dataDir\\cleanup.ps1');
     if (await old.exists()) await old.delete();
+    // Last, so that a folder that cannot be closed does not cost the task.
+    await protectFolder(_run, _dataDir);
   }
 }

@@ -138,7 +138,14 @@ Future<void> runWindows(List<String> args) async {
     // Not in the person's own folder: the setup is started with administrator
     // rights, so nobody without them may touch it once it has been checked.
     directory: Directory('${machineFolder()}\\updates'),
-    protect: (d) => protectFolder(runProcess, d.path),
+    protect: (d) async {
+      try {
+        await protectFolder(runProcess, d.path);
+      } on StateError catch (e) {
+        log('update: $e');
+        throw UpdateException('Не удалось обновиться. Повторите позже.');
+      }
+    },
     mirrors: bootstrap.releaseMirrors,
     log: log,
   );

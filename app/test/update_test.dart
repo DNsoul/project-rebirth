@@ -514,6 +514,25 @@ void main() {
         await guarded.dispose();
       });
 
+      test('nothing is fetched into a folder that cannot be closed', () async {
+        final open = UpdateController(
+          releases: releases,
+          os: osWindows,
+          currentBuild: 1,
+          downloader: downloader,
+          installer: installer,
+          directory: Directory('${dir.path}${Platform.pathSeparator}open'),
+          protect: (_) async => throw UpdateException('Нельзя.'),
+        );
+        await releases.announce(await releaseOf(installerBytes));
+        final before = downloader.calls;
+        await open.install();
+        expect(open.status!.phase, UpdatePhase.failed);
+        expect(open.status!.message, 'Нельзя.');
+        expect(downloader.calls, before);
+        await open.dispose();
+      });
+
       test('the ways can be chosen', () async {
         final only = UpdateController(
           releases: releases,
