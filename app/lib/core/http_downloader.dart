@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
 import 'name_resolver.dart';
+import 'straight_client.dart';
 import 'updater.dart';
 
 /// Downloads over https, following redirects by hand: GitHub answers a release
@@ -219,49 +220,9 @@ class HttpDownloader implements Downloader {
 
   // --------------------------------------------------- the route round the tunnel
 
-  /// A client that finds a name's address itself, outside the machine's resolver,
-  /// and connects to it straight. The certificate is still checked against the
-  /// name, so reaching the address another way gives nobody anything.
-  HttpClient _roundTheTunnel() {
-    var client = _around;
-    if (client == null) {
-      client = HttpClient();
-      // No proxy of the system's: the route is straight by its very name.
-      client.findProxy = (_) => 'DIRECT';
-      client.connectionFactory = _connectStraight;
-      _around = client;
-    }
-    return client;
-  }
-
-  Future<ConnectionTask<Socket>> _connectStraight(
-    Uri uri,
-    String? proxyHost,
-    int? proxyPort,
-  ) async {
-    final addresses = await _resolver.resolve(uri.host);
-    Object? last;
-    // One address that does not answer is followed by the next. Each gets a part
-    // of the time, not all of it, or the first that stays silent would use it up.
-    final each = Duration(milliseconds: timeout.inMilliseconds ~/ 3);
-    for (final address in addresses) {
-      try {
-        final tcp = await Socket.connect(address, uri.port, timeout: each);
-        if (uri.scheme != 'https') {
-          return ConnectionTask.fromSocket(Future.value(tcp), tcp.destroy);
-        }
-        // The handshake is made here: the client does not make it for a
-        // connection it did not open itself.
-        return ConnectionTask.fromSocket(
-          SecureSocket.secure(tcp, host: uri.host),
-          tcp.destroy,
-        );
-      } on SocketException catch (e) {
-        last = e;
-      }
-    }
-    throw last ?? SocketException('Нет адреса для ${uri.host}');
-  }
+  /// The client of the way round the tunnel (see [straightClient]).
+  HttpClient _roundTheTunnel() =>
+      _around ??= straightClient(_resolver, timeout: timeout);
 
   Future<void> _save(
     Stream<List<int>> body,

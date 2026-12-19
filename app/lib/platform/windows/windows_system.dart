@@ -2,7 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/platform.dart';
-import 'windows_tunnel.dart' show RunProcess, powershellArguments, runProcess;
+import 'windows_tunnel.dart'
+    show
+        RunProcess,
+        machineFolder,
+        powershellArguments,
+        protectFolder,
+        runProcess;
 
 /// Name-resolution policy for the machine.
 ///
@@ -16,7 +22,12 @@ import 'windows_tunnel.dart' show RunProcess, powershellArguments, runProcess;
 /// The rule carries a comment that marks it as ours, so removing it never
 /// touches anyone else's.
 class WindowsDnsGuard implements DnsGuard {
-  WindowsDnsGuard({RunProcess? run}) : _run = run ?? runProcess;
+  WindowsDnsGuard({
+    RunProcess? run,
+    this.retryAfter = const Duration(milliseconds: 500),
+  }) : _run = run ?? runProcess;
+
+  final Duration retryAfter;
 
   static const marker = 'awg-rotator';
 
@@ -43,8 +54,20 @@ class WindowsDnsGuard implements DnsGuard {
     );
   }
 
+  /// A rule left behind when the tunnel is gone leaves the machine without names
+  /// at all, so a failure is not taken for an answer the first time.
   @override
-  Future<void> disable() => _powershell('$_removeOurs; Clear-DnsClientCache');
+  Future<void> disable() async {
+    for (var left = 2; ; left--) {
+      try {
+        await _powershell('$_removeOurs; Clear-DnsClientCache');
+        return;
+      } on StateError {
+        if (left == 0) rethrow;
+        await Future<void>.delayed(retryAfter);
+      }
+    }
+  }
 
   static const _removeOurs =
       "Get-DnsClientNrptRule | Where-Object { \$_.Comment -eq '$marker' } | "
@@ -90,12 +113,14 @@ String? parseMachineGuid(String output) {
 /// the rule would send every lookup to an address nothing answers. This
 /// installs a task that runs once at start-up, before anyone signs in, and
 /// takes the rule away.
+///
+/// The task is the system's and carries the whole of what it does. It used to run
+/// a script from a file, which any program of the same person could rewrite, and
+/// so have the system run whatever it liked.
 class WindowsBootGuard {
   WindowsBootGuard({RunProcess? run, String? dataDir})
     : _run = run ?? runProcess,
-      _dataDir =
-          dataDir ??
-          '${Platform.environment['ProgramData'] ?? r'C:\ProgramData'}\\awg-rotator';
+      _dataDir = dataDir ?? machineFolder();
 
   static const taskName = 'awg-rotator cleanup';
 
@@ -103,19 +128,16 @@ class WindowsBootGuard {
   final String _dataDir;
 
   Future<void> ensureInstalled() async {
-    await Directory(_dataDir).create(recursive: true);
-    final script = '$_dataDir\\cleanup.ps1';
-    await File(script).writeAsString(
-      "Get-DnsClientNrptRule | Where-Object { \$_.Comment -eq '${WindowsDnsGuard.marker}' } | "
-      'Remove-DnsClientNrptRule -Force\r\n',
-      flush: true,
-    );
-    // No spaces anywhere in the command, so it needs no quoting.
+    await protectFolder(_run, _dataDir);
+    // schtasks takes at most 261 characters here. There are no double quotes in
+    // the command, so nothing on the way has to be told about them.
     final windows = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final command =
         '$windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe '
-        '-NoProfile -ExecutionPolicy Bypass -File $script';
-    await _run('schtasks.exe', [
+        '-NoProfile -Command Get-DnsClientNrptRule|'
+        "Where-Object{\$_.Comment-eq'${WindowsDnsGuard.marker}'}|"
+        'Remove-DnsClientNrptRule -Force';
+    final r = await _run('schtasks.exe', [
       '/Create',
       '/F',
       '/TN',
@@ -129,5 +151,13 @@ class WindowsBootGuard {
       '/TR',
       command,
     ]);
+    if (r.exitCode != 0) {
+      throw StateError(
+        'the start-up task was not made: ${'${r.stderr}'.trim()}',
+      );
+    }
+    // Versions before 1.4.8 kept the script here. The task no longer runs it.
+    final old = File('$_dataDir\\cleanup.ps1');
+    if (await old.exists()) await old.delete();
   }
 }

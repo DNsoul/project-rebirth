@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
 import 'bootstrap.dart';
+import 'name_resolver.dart';
+import 'straight_client.dart';
 
 /// What was in the gist at the moment it was read.
 class GistSnapshot {
@@ -51,6 +53,16 @@ class GistException implements Exception {
   String toString() => message;
 }
 
+/// GitHub's API has answered as many requests from this address as it will.
+class _Limited extends GistException {
+  _Limited(this.until)
+    : super(
+        'GitHub временно ограничил запросы (лимит). Повторите через несколько минут.',
+      );
+
+  final DateTime until;
+}
+
 /// The system's words for a failed read, with where and how long, for
 /// [GistException.detail].
 String _failure(String where, Object e, Stopwatch sw) =>
@@ -64,21 +76,85 @@ abstract class GistSource {
 
 /// Reads a secret gist through GitHub's API, without an account: knowing the
 /// gist's address is what grants access to a secret gist.
+///
+/// The API answers sixty such requests an hour from one address, "unchanged"
+/// included, and while the tunnel is up every device asks from the server's:
+/// three of them use that up. So when the API says no more, the files are read by
+/// their raw addresses, which do not count, until it says it will answer again.
+/// Those may be some five minutes behind, which is why they are second.
 class GithubGistSource implements GistSource {
   GithubGistSource(
     this.gistId, {
     HttpClient? client,
+    this.owner = '',
     this.baseUrl = 'https://api.github.com',
+    this.rawBaseUrl = 'https://gist.githubusercontent.com',
     this.timeout = const Duration(seconds: 20),
-  }) : _client = client ?? HttpClient();
+    DateTime Function()? now,
+  }) : _client = client ?? HttpClient(),
+       _now = now ?? DateTime.now;
 
   final String gistId;
+
+  /// The gist's owner, without whom its raw addresses are not known.
+  final String owner;
   final String baseUrl;
+  final String rawBaseUrl;
   final Duration timeout;
   final HttpClient _client;
+  final DateTime Function() _now;
+
+  /// Until when the API has said it will not answer.
+  DateTime? _limitedUntil;
+
+  late final _raw = HttpFileMirror(
+    '$rawBaseUrl/$owner/$gistId/raw/{file}',
+    client: _client,
+    name: 'GitHub',
+    timeout: timeout,
+  );
 
   @override
   Future<GistSnapshot?> fetch({String? etag}) async {
+    final until = _limitedUntil;
+    if (owner.isNotEmpty && until != null && _now().isBefore(until)) {
+      return _fetchRaw(etag);
+    }
+    try {
+      return await _fetchApi(etag);
+    } on _Limited catch (e) {
+      _limitedUntil = e.until;
+      if (owner.isEmpty) rethrow;
+      return _fetchRaw(etag);
+    }
+  }
+
+  Future<GistSnapshot?> _fetchRaw(String? etag) async {
+    final snapshot = await _raw.fetch(etag: etag);
+    // A file that is not there is not an error for a mirror. Here it means the
+    // address is not the gist's.
+    if (snapshot != null && snapshot.config == null) {
+      throw _Limited(_limitedUntil ?? _now());
+    }
+    return snapshot;
+  }
+
+  /// When to ask the API again: when it says, but within the hour it counts by.
+  DateTime _limitEnds(HttpHeaders headers) {
+    final now = _now();
+    final at = int.tryParse(headers.value('x-ratelimit-reset') ?? '');
+    final wait = at == null
+        ? const Duration(minutes: 10)
+        : DateTime.fromMillisecondsSinceEpoch(at * 1000).difference(now);
+    if (wait < const Duration(minutes: 1)) {
+      return now.add(const Duration(minutes: 1));
+    }
+    return now.add(
+      wait > const Duration(hours: 1) ? const Duration(hours: 1) : wait,
+    );
+  }
+
+  Future<GistSnapshot?> _fetchApi(String? etag) async {
     final Map<String, Object?> json;
     final String? newEtag;
     final sw = Stopwatch()..start();
@@ -105,9 +181,7 @@ class GithubGistSource implements GistSource {
           .timeout(timeout);
       if (response.statusCode == HttpStatus.forbidden ||
           response.statusCode == HttpStatus.tooManyRequests) {
-        throw GistException(
-          'GitHub временно ограничил запросы (лимит). Повторите через несколько минут.',
-        );
+        throw _Limited(_limitEnds(response.headers));
       }
       if (response.statusCode == HttpStatus.notFound) {
         throw GistException(
@@ -408,13 +482,91 @@ class _Outcome {
   final String? detail;
 }
 
+/// Reads by the usual way, and by another when that one is slow or fails.
+///
+/// While the tunnel is up the usual way leads through it, and so does finding the
+/// places' addresses. When the server has gone, for good or because another has
+/// taken its place, nothing can be read by it, the address of the new server
+/// least of all: a device that had slept through a move stayed on the server that
+/// was gone until somebody switched the app off and on.
+///
+/// The usual way goes first, and alone for [headStart]: reading by it is also what
+/// wakes a tunnel that has only gone quiet. Whichever answers first is taken.
+class FallbackSource implements GistSource {
+  FallbackSource(
+    this.usual,
+    this.around, {
+    this.headStart = const Duration(seconds: 5),
+  });
+
+  final GistSource usual;
+  final GistSource around;
+  final Duration headStart;
+
+  @override
+  Future<GistSnapshot?> fetch({String? etag}) {
+    final done = Completer<GistSnapshot?>();
+    Object? firstProblem;
+    var failed = 0;
+    var started = false;
+    Timer? start;
+
+    void fail(Object e) {
+      failed++;
+      if (failed == 2 && !done.isCompleted) {
+        // What went wrong with the usual way is what the person is told.
+        done.completeError(firstProblem ?? e);
+      }
+    }
+
+    void succeed(GistSnapshot? s) {
+      start?.cancel();
+      if (!done.isCompleted) done.complete(s);
+    }
+
+    void goAround() {
+      if (started || done.isCompleted) return;
+      started = true;
+      start?.cancel();
+      around.fetch(etag: etag).then(succeed, onError: fail);
+    }
+
+    start = Timer(headStart, goAround);
+    usual
+        .fetch(etag: etag)
+        .then(
+          succeed,
+          onError: (Object e) {
+            firstProblem = e;
+            fail(e);
+            goAround();
+          },
+        );
+    return done.future;
+  }
+}
+
 /// Where the app reads the signed files from: the gist, and the other places the
-/// build knows of, if any.
-GistSource gistSourceFor(Bootstrap bootstrap) {
-  final github = GithubGistSource(bootstrap.gistId);
+/// build knows of, if any; by the machine's own way and, when that does not
+/// answer, round the tunnel.
+GistSource gistSourceFor(Bootstrap bootstrap) => FallbackSource(
+  _placesOf(bootstrap, HttpClient.new),
+  _placesOf(
+    bootstrap,
+    () => straightClient(DohResolver(), timeout: const Duration(seconds: 20)),
+  ),
+);
+
+GistSource _placesOf(Bootstrap bootstrap, HttpClient Function() client) {
+  final github = GithubGistSource(
+    bootstrap.gistId,
+    owner: bootstrap.gistOwner,
+    client: client(),
+  );
   if (bootstrap.configMirrors.isEmpty) return github;
   return MirroredSource([
     github,
-    for (final template in bootstrap.configMirrors) HttpFileMirror(template),
+    for (final template in bootstrap.configMirrors)
+      HttpFileMirror(template, client: client()),
   ]);
 }

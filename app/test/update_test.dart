@@ -496,6 +496,24 @@ void main() {
         expect(updates.status!.message, contains('диск полон'));
       });
 
+      test('the folder is closed before anything is put in it', () async {
+        final folder = Directory('${dir.path}${Platform.pathSeparator}shut');
+        var emptyWhenShut = false;
+        final guarded = UpdateController(
+          releases: releases,
+          os: osWindows,
+          currentBuild: 1,
+          downloader: downloader,
+          installer: installer,
+          directory: folder,
+          protect: (d) async => emptyWhenShut = d.listSync().isEmpty,
+        );
+        await releases.announce(await releaseOf(installerBytes));
+        await guarded.install();
+        expect(emptyWhenShut, isTrue);
+        await guarded.dispose();
+      });
+
       test('the ways can be chosen', () async {
         final only = UpdateController(
           releases: releases,

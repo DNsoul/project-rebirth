@@ -135,7 +135,10 @@ Future<void> runWindows(List<String> args) async {
     currentBuild: appBuild,
     downloader: HttpDownloader(),
     installer: WindowsUpdateInstaller(leave: quit, log: log),
-    directory: Directory('$dataDir\\updates'),
+    // Not in the person's own folder: the setup is started with administrator
+    // rights, so nobody without them may touch it once it has been checked.
+    directory: Directory('${machineFolder()}\\updates'),
+    protect: (d) => protectFolder(runProcess, d.path),
     mirrors: bootstrap.releaseMirrors,
     log: log,
   );
@@ -183,6 +186,13 @@ Future<void> runWindows(List<String> args) async {
     WindowsBootGuard().ensureInstalled().catchError(
       (Object e) => log('boot guard: $e'),
     ),
+  );
+
+  // Where versions before 1.4.8 kept a downloaded setup.
+  unawaited(
+    Directory(
+      '$dataDir\\updates',
+    ).delete(recursive: true).then<void>((_) {}, onError: (Object _) {}),
   );
 
   final leaveAfter = options.quitAfter;

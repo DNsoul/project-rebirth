@@ -271,6 +271,15 @@ class ConnectionController implements ConnectionView, ReleaseSource {
   /// A connection has been asked for and waits its turn.
   bool _connectQueued = false;
 
+  /// Counts the connections asked for, so that one called off while it waits for
+  /// its turn can tell that it was.
+  int _connectTicket = 0;
+
+  /// What the last look at the published configuration ran into: something that
+  /// failed its checks, or only versions older than the one already taken.
+  String? _refusal;
+  bool _onlyOlder = false;
+
   /// A tunnel with no handshake for this long is taken to have lost the server.
   /// WireGuard renews the handshake every two minutes while there is traffic,
   /// and the keepalive makes sure there is: three minutes is one missed round.
@@ -418,7 +427,10 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       if (problem == null) {
         await _teardownQuietly();
       }
-      _emit(AppStatus(Phase.idle, note: problem ?? ''));
+      // A connection asked for while this was clearing up has the screen.
+      if (_status.phase == Phase.idle) {
+        _emit(AppStatus(Phase.idle, note: problem ?? ''));
+      }
     });
     // The first look for a new version waits its turn behind the start-up work.
     if (runTimers) {
@@ -449,10 +461,14 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     // reads the same files a moment later. At start-up that look ran first and,
     // with the network not yet awake, kept a computer waiting 11 s (2026-11 logs).
     _connectQueued = true;
+    final ticket = ++_connectTicket;
     if (_running == 'update check') {
       _token.cancel();
     }
     return _exclusive('connect', () async {
+      if (ticket != _connectTicket) {
+        return; // called off before its turn came
+      }
       _connectQueued = false;
       if (_stopping) {
         return;
@@ -543,6 +559,14 @@ class ConnectionController implements ConnectionView, ReleaseSource {
   Future<void> cancel() async {
     if (_status.canBeCancelled) {
       _log('cancel requested');
+      if (_connectQueued) {
+        // Its turn has not come: what is running is something else, which goes
+        // on. The connection just does not start.
+        _connectQueued = false;
+        _connectTicket++;
+        _emit(const AppStatus(Phase.idle));
+        return;
+      }
       _progress('Отменяю…');
       _token.cancel();
     }
@@ -1236,12 +1260,15 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       if (accepted != null) {
         return accepted;
       }
-      gistProblem ??=
-          'Настройки сервера не прошли проверку подписи. Если так повторяется, установите свежую версию Rebirth.';
+      if (_onlyOlder && _refusal == null && _savedIsGood(state)) {
+        // A place that is behind: what is saved is the newer.
+        return ConfigBody.parse(state.configBody!);
+      }
+      gistProblem ??= _refusedWords(_refusal);
     }
 
     final cached = state.configBody;
-    if (cached != null && state.configEpoch >= state.proto.minEpoch) {
+    if (cached != null && _savedIsGood(state)) {
       if (gistProblem != null) {
         _log('using the saved configuration: $gistProblem$why');
       }
@@ -1256,6 +1283,17 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     );
   }
 
+  bool _savedIsGood(PersistedState state) =>
+      state.configBody != null && state.configEpoch >= state.proto.minEpoch;
+
+  /// What to say about a configuration that failed its checks. One dated outside
+  /// its time is almost always a device whose clock is wrong.
+  static String _refusedWords(String? why) =>
+      why != null &&
+          (why.contains('is not valid yet') || why.contains('has expired'))
+      ? 'Похоже, на устройстве неверные дата или время. Исправьте их и повторите.'
+      : 'Настройки сервера не прошли проверку подписи. Если так повторяется, установите свежую версию Rebirth.';
+
   /// Verifies everything that was read, from every place the files are kept in,
   /// and makes the newest of it the current one. Which place had the newest does
   /// not matter, nor the order they are looked at in: a version older than one
@@ -1266,6 +1304,8 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     PersistedState state,
   ) async {
     final all = [snapshot, ...snapshot.others];
+    _refusal = null;
+    _onlyOlder = false;
 
     // Every revocation first, from every place: one that is only in one of them
     // can still make the configuration in another unacceptable, so it has to be
@@ -1349,6 +1389,11 @@ class ConnectionController implements ConnectionView, ReleaseSource {
           ..configBody = doc.body
           ..configEpoch = doc.cert.epoch;
       } on ProtoException catch (e) {
+        if (e.message.contains('is not newer')) {
+          _onlyOlder = true;
+        } else {
+          _refusal = e.message;
+        }
         if (!quietWhenOld || !e.message.contains('is not newer')) {
           _log('the published configuration was refused: ${e.message}');
         }
@@ -1459,7 +1504,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     bool waitIfForgotten = false,
   }) async {
     final state = await _loadState();
-    final identity = await _identity();
+    var identity = await _identity();
     final serverKey = encodeStd(body.serverPublicKey);
     final slot = slots.firstWhere((s) => s != previous?.slot);
     final resolver = body.dns.isEmpty ? null : body.dns.first;
@@ -1548,7 +1593,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       // A connection the person is watching waits for the owner's approval, and
       // so does a repair of one that is dead. A move away from a server that
       // still works gives up instead, and stays where it is.
-      final registered = await _register(
+      Future<String> register() => _register(
         body,
         identity,
         token,
@@ -1559,6 +1604,22 @@ class ConnectionController implements ConnectionView, ReleaseSource {
             ? (code) => _forgotten(previous, code)
             : null,
       );
+      String registered;
+      try {
+        registered = await register();
+      } on EnrollRefused catch (e) {
+        // The key is another device's: it came here with the files of that one,
+        // before keys were marked with whose they are. A key of its own is what
+        // this device needs. Not while the tunnel in use still works by the old one.
+        if (e.reason != enrollKeyInUse ||
+            (previous != null && !waitIfForgotten)) {
+          rethrow;
+        }
+        _log('the key belongs to another device: making one for this device');
+        _forgetKey(state);
+        identity = await _identity();
+        registered = await register();
+      }
       _log('registered on ${body.region} ${body.endpoint} as $registered');
       try {
         if (!await attempt(
@@ -1810,10 +1871,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
         state.deviceKeyFor != null &&
         state.deviceKeyFor != owner) {
       _log('the key was made on another device: making one for this device');
-      state
-        ..deviceKey = null
-        ..addresses.clear()
-        ..lastAddress = null;
+      _forgetKey(state);
     }
 
     final TunnelKeyPair pair;
@@ -1832,6 +1890,15 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       await store.save(state);
     }
     return _Identity(id, pair.privateKey, pair.publicKey);
+  }
+
+  /// Lets go of the key and of the addresses that came with it.
+  static void _forgetKey(PersistedState state) {
+    state
+      ..deviceKey = null
+      ..deviceKeyFor = null
+      ..addresses.clear()
+      ..lastAddress = null;
   }
 
   // ----------------------------------------------------------------- cleanup

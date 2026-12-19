@@ -50,8 +50,35 @@ List<String> powershellArguments(String script) => [
   '-ExecutionPolicy',
   'Bypass',
   '-Command',
-  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $script',
+  // Without "Stop" a command that fails in the middle is only a line on stderr:
+  // the script goes on and ends as if it had worked.
+  r"$ErrorActionPreference = 'Stop'; "
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $script',
 ];
+
+/// The folder the program keeps for the machine, with what administrators alone
+/// may touch in it.
+String machineFolder() =>
+    '${Platform.environment['ProgramData'] ?? r'C:\ProgramData'}\\awg-rotator';
+
+/// Makes [path] a folder only administrators and the system can open or change.
+/// ProgramData lets every user add files to a folder in it, and whoever makes the
+/// folder first owns it, so the owner is set too.
+Future<void> protectFolder(RunProcess run, String path) async {
+  await Directory(path).create(recursive: true);
+  // S-1-5-32-544 and S-1-5-18 are administrators and the system, by identifier,
+  // so it works in every language of Windows.
+  await run('icacls.exe', [path, '/setowner', '*S-1-5-32-544']);
+  // Whatever the one who made it granted to himself goes.
+  await run('icacls.exe', [path, '/reset']);
+  await run('icacls.exe', [
+    path,
+    '/inheritance:r',
+    '/grant:r',
+    '*S-1-5-32-544:(OI)(CI)F',
+    '*S-1-5-18:(OI)(CI)F',
+  ]);
+}
 
 /// Where the program's own tunnel is: the `tunnel` folder beside the program.
 String defaultTunnelDir() =>
@@ -71,9 +98,7 @@ class WindowsTunnelDriver implements TunnelDriver {
     RunProcess? run,
     this.log,
   }) : installDir = installDir ?? defaultTunnelDir(),
-       confDir =
-           confDir ??
-           '${Platform.environment['ProgramData'] ?? r'C:\ProgramData'}\\awg-rotator\\tunnels',
+       confDir = confDir ?? '${machineFolder()}\\tunnels',
        _run = run ?? runProcess;
 
   /// The folder with `awgtunnel.exe` and `wintun.dll`.
@@ -297,17 +322,11 @@ class WindowsTunnelDriver implements TunnelDriver {
   }
 
   Future<void> _prepareDirectory() async {
-    await Directory(confDir).create(recursive: true);
-    if (_aclDone) return;
-    // Administrators and the system only: S-1-5-32-544 and S-1-5-18 are those
-    // two, by identifier, so it works in every language of Windows.
-    await _run('icacls.exe', [
-      confDir,
-      '/inheritance:r',
-      '/grant:r',
-      '*S-1-5-32-544:(OI)(CI)F',
-      '*S-1-5-18:(OI)(CI)F',
-    ]);
+    if (_aclDone) {
+      await Directory(confDir).create(recursive: true);
+      return;
+    }
+    await protectFolder(_run, confDir);
     _aclDone = true;
   }
 

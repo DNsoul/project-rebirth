@@ -106,6 +106,10 @@ Filename: "{#TunnelExe}"; Parameters: "uninstall awgr-a"; Flags: runhidden waitu
 Filename: "{#TunnelExe}"; Parameters: "uninstall awgr-b"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTunnelB"
 Filename: "{#TunnelExe}"; Parameters: "uninstall awgr-enroll"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTunnelEnroll"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""{#AutostartTask}"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteAutostartTask"
+; The rule that sends every name to the tunnel outlives the program if it was killed
+; while connected. With the program and its start-up task gone nothing would take it
+; away, and the machine would be left without names.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq 'awg-rotator' } | Remove-DnsClientNrptRule -Force; Clear-DnsClientCache"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNameRule"
 ; The program makes this one itself, to give the machine its names back after a
 ; restart; with the program gone it has nothing to do.
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""awg-rotator cleanup"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteCleanupTask"

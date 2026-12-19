@@ -176,7 +176,7 @@ void main() {
       'closes the configuration directory to everyone but administrators and the system',
       () async {
         await driver.install(name: 'awgr-a', conf: 'x');
-        final acl = calls.of('icacls.exe').single;
+        final acl = calls.of('icacls.exe').last;
         expect(
           acl,
           containsAll([
@@ -186,8 +186,15 @@ void main() {
           ]),
         );
 
+        expect(
+          calls.of('icacls.exe').first,
+          contains('/setowner'),
+          reason: 'whoever owns a folder can open it again',
+        );
+
+        calls.log.clear();
         await driver.install(name: 'awgr-b', conf: 'x');
-        expect(calls.of('icacls.exe'), hasLength(1), reason: 'once is enough');
+        expect(calls.of('icacls.exe'), isEmpty, reason: 'once is enough');
       },
     );
 
@@ -614,6 +621,20 @@ void main() {
       },
     );
 
+    test('taking the rule away is tried again before giving up', () async {
+      var left = 2;
+      final c = Calls()
+        ..answer = (exe, args) => left-- > 0 ? fail(1, 'busy') : null;
+      await WindowsDnsGuard(run: c.run, retryAfter: Duration.zero).disable();
+      expect(c.of('powershell.exe'), hasLength(3));
+
+      final never = Calls()..answer = (exe, args) => fail(1, 'busy');
+      await expectLater(
+        WindowsDnsGuard(run: never.run, retryAfter: Duration.zero).disable(),
+        throwsA(isA<StateError>()),
+      );
+    });
+
     test('a failure is reported, not swallowed', () async {
       final c = Calls()..answer = (exe, args) => fail(1, 'Access is denied');
       await expectLater(
@@ -634,20 +655,34 @@ void main() {
       'installs a start-up task that removes only our resolver rule',
       () async {
         final c = Calls();
+        final old = File('${dir.path}\\cleanup.ps1')..writeAsStringSync('x');
         await WindowsBootGuard(run: c.run, dataDir: dir.path).ensureInstalled();
-
-        final script = File('${dir.path}\\cleanup.ps1').readAsStringSync();
-        expect(script, contains("\$_.Comment -eq 'awg-rotator'"));
-        expect(script, contains('Remove-DnsClientNrptRule'));
-        expect(script, isNot(contains('Add-DnsClientNrptRule')));
 
         final args = c.of('schtasks.exe').single;
         expect(args, containsAllInOrder(['/Create', '/F']));
         expect(args[args.indexOf('/SC') + 1], 'ONSTART');
         expect(args[args.indexOf('/RU') + 1], 'SYSTEM');
-        expect(args[args.indexOf('/TR') + 1], contains('cleanup.ps1'));
+        final command = args[args.indexOf('/TR') + 1];
+        expect(command, contains("\$_.Comment-eq'awg-rotator'"));
+        expect(command, contains('Remove-DnsClientNrptRule'));
+        expect(command, isNot(contains('Add-DnsClientNrptRule')));
+        // The system runs it, so it must not run anything a person can change.
+        expect(command, isNot(contains('-File')));
+        expect(command.length, lessThanOrEqualTo(261));
+        expect(old.existsSync(), isFalse);
+        expect(c.of('icacls.exe').last, contains('/inheritance:r'));
       },
     );
+
+    test('a task that could not be made is not passed over', () async {
+      final c = Calls()
+        ..answer = (exe, args) =>
+            exe == 'schtasks.exe' ? fail(1, 'Access is denied') : null;
+      await expectLater(
+        WindowsBootGuard(run: c.run, dataDir: dir.path).ensureInstalled(),
+        throwsA(isA<StateError>()),
+      );
+    });
   });
   group('what programs print', () {
     test('output in a code page that is not UTF-8 does not stop anything', () {
@@ -711,7 +746,7 @@ void main() {
       final args = powershellArguments('Get-Date');
       expect(
         args.last,
-        startsWith('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;'),
+        contains('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;'),
       );
       expect(args.last, endsWith('Get-Date'));
       expect(args, containsAll(['-NoProfile', '-NonInteractive']));

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +9,24 @@ import 'package:awg_proto/awg_proto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A place that answers what the test tells it to.
+/// One way to the files: answers, says "unchanged", fails, or never ends.
+class _Way implements GistSource {
+  _Way({this.answer, this.problem, this.unchanged = false});
+
+  final String? answer, problem;
+  final bool unchanged;
+  final etags = <String?>[];
+
+  @override
+  Future<GistSnapshot?> fetch({String? etag}) async {
+    etags.add(etag);
+    if (problem != null) throw GistException(problem!);
+    if (unchanged) return null;
+    if (answer == null) return Completer<GistSnapshot?>().future;
+    return GistSnapshot(config: answer);
+  }
+}
+
 class _Place implements GistSource {
   GistSnapshot? answer;
   Object? error;
@@ -359,7 +378,9 @@ void main() {
           contentKey: Uint8List(32),
         ),
       );
-      expect(gist, isA<GithubGistSource>());
+      expect(gist, isA<FallbackSource>());
+      expect((gist as FallbackSource).usual, isA<GithubGistSource>());
+      expect(gist.around, isA<GithubGistSource>());
 
       final both = gistSourceFor(
         Bootstrap(
@@ -370,7 +391,145 @@ void main() {
           configMirrors: const ['https://gitlab.com/x/{file}'],
         ),
       );
-      expect(both, isA<MirroredSource>());
+      expect((both as FallbackSource).usual, isA<MirroredSource>());
+      expect(both.around, isA<MirroredSource>());
+    });
+  });
+
+  group('a way round the tunnel', () {
+    const never = Duration(minutes: 1);
+
+    test('is not taken while the usual one answers', () async {
+      final usual = _Way(answer: 'usual'), around = _Way(answer: 'around');
+      final s = FallbackSource(usual, around, headStart: never);
+      expect((await s.fetch(etag: 'e'))!.config, 'usual');
+      expect(usual.etags, ['e']);
+      expect(around.etags, isEmpty);
+    });
+
+    test('is taken at once when the usual one fails', () async {
+      final around = _Way(answer: 'around');
+      final s = FallbackSource(
+        _Way(problem: 'no names'),
+        around,
+        headStart: never,
+      );
+      expect((await s.fetch(etag: 'e'))!.config, 'around');
+      expect(around.etags, ['e']);
+    });
+
+    test('is taken when the usual one hangs', () async {
+      final s = FallbackSource(
+        _Way(),
+        _Way(answer: 'around'),
+        headStart: const Duration(milliseconds: 10),
+      );
+      expect((await s.fetch())!.config, 'around');
+    });
+
+    test('"unchanged" by the usual way is an answer', () async {
+      final around = _Way(answer: 'around');
+      final s = FallbackSource(_Way(unchanged: true), around, headStart: never);
+      expect(await s.fetch(etag: 'e'), isNull);
+      expect(around.etags, isEmpty);
+    });
+
+    test('when neither works, the usual one says what is wrong', () async {
+      final s = FallbackSource(
+        _Way(problem: 'first'),
+        _Way(problem: 'second'),
+        headStart: never,
+      );
+      await expectLater(
+        s.fetch(),
+        throwsA(
+          isA<GistException>().having((e) => e.message, 'message', 'first'),
+        ),
+      );
+    });
+  });
+
+  group("GitHub's limit of requests", () {
+    late HttpServer server;
+    late List<String> paths;
+    var limited = true;
+    var rawStatus = 200;
+    var now = DateTime.utc(2026, 12, 20, 12);
+
+    setUp(() async {
+      paths = [];
+      limited = true;
+      rawStatus = 200;
+      now = DateTime.utc(2026, 12, 20, 12);
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((r) async {
+        paths.add(r.uri.path);
+        final api = r.uri.path.startsWith('/gists/');
+        if (api && limited) {
+          r.response.statusCode = 403;
+          r.response.headers.set(
+            'x-ratelimit-reset',
+            '${now.add(const Duration(minutes: 20)).millisecondsSinceEpoch ~/ 1000}',
+          );
+        } else if (api) {
+          r.response.write(
+            jsonEncode({
+              'files': {
+                'c': {'content': 'from the api'},
+              },
+            }),
+          );
+        } else {
+          r.response.statusCode = rawStatus;
+          r.response.write('raw ${r.uri.pathSegments.last}\n');
+        }
+        await r.response.close();
+      });
+    });
+    tearDown(() => server.close(force: true));
+
+    GithubGistSource source({String owner = 'someone'}) => GithubGistSource(
+      'g1',
+      owner: owner,
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      rawBaseUrl: 'http://127.0.0.1:${server.port}',
+      now: () => now,
+    );
+
+    test('the raw addresses are read until it is lifted', () async {
+      final s = source();
+      final first = await s.fetch();
+      expect(first!.config, 'raw c');
+      expect(first.release, 'raw u');
+      expect(paths, contains('/someone/g1/raw/c'));
+      expect(await s.fetch(etag: first.etag), isNull, reason: 'unchanged');
+      expect(paths.where((p) => p == '/gists/g1'), hasLength(1));
+
+      now = now.add(const Duration(minutes: 21));
+      limited = false;
+      expect((await s.fetch(etag: first.etag))!.config, 'from the api');
+    });
+
+    test('is said when the raw addresses do not work either', () async {
+      rawStatus = 404;
+      await expectLater(
+        source().fetch(),
+        throwsA(
+          isA<GistException>().having(
+            (e) => e.message,
+            'message',
+            contains('лимит'),
+          ),
+        ),
+      );
+    });
+
+    test('without the owner there are no raw addresses to try', () async {
+      final s = source(owner: '');
+      await expectLater(s.fetch(), throwsA(isA<GistException>()));
+      expect(paths, ['/gists/g1']);
+      limited = false;
+      expect((await s.fetch())!.config, 'from the api');
     });
   });
 

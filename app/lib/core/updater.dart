@@ -141,6 +141,7 @@ class UpdateController implements UpdateView {
     required this.directory,
     this.routes = DownloadRoute.values,
     this.mirrors = const [],
+    this.protect,
     void Function(String line)? log,
   }) : _log = log ?? ((_) {}) {
     _sub = releases.releaseStream.listen((_) => _refresh());
@@ -160,6 +161,12 @@ class UpdateController implements UpdateView {
 
   /// Where a download is kept. Emptied before each one.
   final Directory directory;
+
+  /// Closes [directory] to everyone who may not start an installer with
+  /// administrator rights. Between the check of the file and its start nobody
+  /// else must be able to put another in its place. Null where the system keeps
+  /// the folder to the app by itself.
+  final Future<void> Function(Directory directory)? protect;
 
   /// The ways to fetch the file, in the order they are tried.
   final List<DownloadRoute> routes;
@@ -356,6 +363,7 @@ class UpdateController implements UpdateView {
 
   Future<File> _prepare(UpdateOffer offer) async {
     await directory.create(recursive: true);
+    await protect?.call(directory);
     // Only the file about to be fetched is wanted: whatever an earlier try left
     // is either this file or something that is now out of date.
     await for (final e in directory.list()) {

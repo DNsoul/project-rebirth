@@ -312,6 +312,15 @@ class FakeServer {
         ).seal(contentKey);
       }
     }
+    // One key belongs to one device.
+    final holder = devices[pubStd];
+    if (holder != null && holder.id != request.deviceId) {
+      return EnrollResponse(
+        nonce: request.nonce,
+        issuedAt: iat,
+        error: enrollKeyInUse,
+      ).seal(contentKey);
+    }
     // The same device again: the address stays, the key is replaced.
     String? address;
     devices.removeWhere((pub, d) {

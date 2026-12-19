@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:awg_client/core/app_state.dart';
 import 'package:awg_client/core/controller.dart';
 import 'package:awg_client/core/gist_source.dart'
-    show GistSnapshot, GistSource, MirroredSource;
+    show FallbackSource, GistSnapshot, GistSource, MirroredSource;
 import 'package:awg_client/core/platform.dart' show TunnelException;
 import 'package:awg_proto/awg_proto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,6 +98,88 @@ Future<void> pumpUntil(bool Function() condition, String what) async {
 void main() {
   late Rig rig;
   late FakeServer sto;
+
+  group('when the server has gone while nobody looked', () {
+    for (final way in [false, true]) {
+      test(
+        way
+            ? 'the new one is found round the dead tunnel'
+            : 'reading through the tunnel alone never finds the new one',
+        () async {
+          // The usual way leads through the tunnel, names and all.
+          late Rig r;
+          final around = FakeGist();
+          r = await Rig.create(
+            wrap: (gist) {
+              gist.onFetch = () => gist.down =
+                  r.dns.enabledFor != null &&
+                  !r.tunnel.carries(r.tunnel.lastInstalled ?? '');
+              return way ? FallbackSource(gist, around) : gist;
+            },
+          );
+          final old = r.fleet.add('203.0.113.9:41820', 11, region: 'sto');
+          await r.publish(old);
+          await r.controller.connect();
+          expect(r.status.region, 'sto');
+
+          final next = r.fleet.add('203.0.113.50:41820', 22, region: 'waw')
+            ..inherit(old);
+          await r.publish(next);
+          around.current = r.gist.current;
+          old.alive = false;
+          r.tunnel.paced = true;
+          for (var i = 0; i < 10; i++) {
+            r.clock.advance(const Duration(minutes: 1));
+            await r.controller.checkHealthNow();
+            await r.controller.timedPollNow();
+            await pumpEventQueue();
+          }
+          expect(r.status.region, way ? 'waw' : 'sto');
+          expect(r.status.lostContact, !way);
+        },
+      );
+    }
+  });
+
+  group('what a new device is told', () {
+    for (final (off, words) in [
+      (const Duration(hours: -1), 'неверные дата или время'),
+      (const Duration(days: 90), 'неверные дата или время'),
+    ]) {
+      test('with the clock ${off.inHours} h off', () async {
+        final r = await Rig.create();
+        await r.publish(r.fleet.add('203.0.113.9:41820', 11));
+        r.clock.advance(off);
+        await r.controller.connect();
+        expect(r.status.phase, Phase.failed);
+        expect(r.status.message, contains(words));
+      });
+    }
+  });
+
+  group('a key that came from another device', () {
+    test('is replaced when the server says it is taken', () async {
+      final server = FakeServer('203.0.113.9:41820', 11);
+      final key = filled(5);
+      final pub = encodeStd((await tunnelKeyPairFromPrivate(key)).publicKey);
+      server.devices[pub] = (id: 'the other phone', address: '10.8.0.2/32');
+      final r = await Rig.create(
+        // Saved before keys were marked with whose they are.
+        saved: PersistedState(deviceKey: encodeStd(key)),
+      );
+      r.fleet.servers[server.endpoint] = server;
+      await r.publish(server);
+      // Its handshake works with the other device's key; its address does not.
+      await r.controller.connect();
+
+      expect(r.status.phase, Phase.connected, reason: r.status.message);
+      expect(server.devices[pub]!.id, 'the other phone');
+      expect(server.devices, hasLength(2));
+      final saved = await r.store.load();
+      expect(saved.deviceKey, isNot(encodeStd(key)));
+      expect(saved.deviceKeyFor, isNotNull);
+    });
+  });
 
   setUp(() async {
     rig = await Rig.create();
@@ -2163,6 +2245,41 @@ void main() {
       expect(phases, isNot(contains(Phase.failed)));
       expect(rig.tunnels, isEmpty, reason: 'nothing left running');
       expect(rig.dns.enabledFor, isNull);
+    });
+
+    test('"cancel" before its turn keeps a connection from starting', () async {
+      rig.dns.disableGate = Completer<void>();
+      final started = rig.controller.start();
+      await pumpUntil(() => rig.dns.log.isNotEmpty, 'the clearing up');
+      final connecting = rig.controller.connect();
+      expect(rig.status.phase, Phase.connecting);
+
+      await rig.controller.cancel();
+      expect(rig.status.phase, Phase.idle);
+      rig.dns.disableGate!.complete();
+      await started;
+      await connecting;
+      expect(rig.status.phase, Phase.idle);
+      expect(rig.tunnels, isEmpty);
+
+      // Asked for again, it does start.
+      await rig.controller.connect();
+      expect(rig.status.phase, Phase.connected);
+    });
+
+    test('a connection asked for during the clearing up stays shown', () async {
+      rig.dns.disableGate = Completer<void>();
+      final seen = <Phase>[];
+      final sub = rig.controller.statusStream.listen((s) => seen.add(s.phase));
+      final started = rig.controller.start();
+      await pumpUntil(() => rig.dns.log.isNotEmpty, 'the clearing up');
+      final connecting = rig.controller.connect();
+      rig.dns.disableGate!.complete();
+      await started;
+      await connecting;
+      await sub.cancel();
+      expect(rig.status.phase, Phase.connected);
+      expect(seen, isNot(contains(Phase.idle)));
     });
 
     test('"cancel" calls a connection off: idle, not an error', () async {
