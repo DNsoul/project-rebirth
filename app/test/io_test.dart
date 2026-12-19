@@ -376,6 +376,7 @@ void main() {
         configEpoch: 4,
         etag: '"e"',
         deviceKey: 'key',
+        deviceKeyFor: 'device',
         addresses: {'server-1': '10.8.0.2/32'},
         lastAddress: '10.8.0.2/32',
       );
@@ -387,6 +388,7 @@ void main() {
       expect(back.configEpoch, 4);
       expect(back.etag, '"e"');
       expect(back.deviceKey, 'key');
+      expect(back.deviceKeyFor, 'device');
       expect(back.addresses, {'server-1': '10.8.0.2/32'});
       expect(back.lastAddress, '10.8.0.2/32');
     });

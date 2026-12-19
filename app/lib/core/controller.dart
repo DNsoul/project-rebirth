@@ -1791,16 +1791,6 @@ class ConnectionController implements ConnectionView, ReleaseSource {
 
   Future<_Identity> _identity() async {
     final state = await _loadState();
-    final TunnelKeyPair pair;
-    if (state.deviceKey == null) {
-      pair = await generateTunnelKeyPair();
-      state.deviceKey = encodeStd(pair.privateKey);
-      await store.save(state);
-    } else {
-      pair = await tunnelKeyPairFromPrivate(
-        decodeStd(state.deviceKey!, tunnelKeySize),
-      );
-    }
     final String machineId;
     try {
       machineId = await machine.machineId();
@@ -1809,11 +1799,39 @@ class ConnectionController implements ConnectionView, ReleaseSource {
         'Не удалось определить это устройство. Перезапустите Rebirth.',
       );
     }
-    return _Identity(
-      await deviceIdFrom(machineId),
-      pair.privateKey,
-      pair.publicKey,
-    );
+    final id = await deviceIdFrom(machineId);
+    final owner = encode(id);
+
+    // A new phone set up from the old one gets this app's files too, and with
+    // them the old phone's key. The server keeps one device to a key, so the
+    // owner could not let the new one in (2026-12-19). What came with the key
+    // goes with it: those addresses are the other device's.
+    if (state.deviceKey != null &&
+        state.deviceKeyFor != null &&
+        state.deviceKeyFor != owner) {
+      _log('the key was made on another device: making one for this device');
+      state
+        ..deviceKey = null
+        ..addresses.clear()
+        ..lastAddress = null;
+    }
+
+    final TunnelKeyPair pair;
+    if (state.deviceKey == null) {
+      pair = await generateTunnelKeyPair();
+      state.deviceKey = encodeStd(pair.privateKey);
+    } else {
+      pair = await tunnelKeyPairFromPrivate(
+        decodeStd(state.deviceKey!, tunnelKeySize),
+      );
+    }
+    // A key from before this was written down is taken to be this device's own:
+    // nothing says otherwise, and a new one would need the owner's word again.
+    if (state.deviceKeyFor != owner) {
+      state.deviceKeyFor = owner;
+      await store.save(state);
+    }
+    return _Identity(id, pair.privateKey, pair.publicKey);
   }
 
   // ----------------------------------------------------------------- cleanup

@@ -20,6 +20,7 @@ class Rig {
     PersistedState? saved,
     GistSource Function(FakeGist gist)? wrap,
     Stream<bool>? networkChanges,
+    String machine = 'machine-guid-1',
   }) async {
     final rig = Rig._(MemoryStateStore(saved));
     rig.tunnel = FakeTunnel(rig.fleet, rig.clock);
@@ -31,7 +32,7 @@ class Rig {
       tunnel: rig.tunnel,
       dns: rig.dns,
       probe: rig.probe,
-      machine: FakeMachine(),
+      machine: FakeMachine(machine),
       transportFactory: () =>
           rig.transport = FakeTransport(rig.tunnel, rig.clock),
       deviceName: 'test-pc',
@@ -2387,6 +2388,60 @@ void main() {
         expect(decode(id), await deviceIdFrom('machine-guid-1'));
       },
     );
+
+    // A new phone set up from the old one came with the old one's key, and the
+    // owner could not let it in: the key was another device's (2026-12-19).
+    test('files carried to another phone do not make it the first one: it gets '
+        'a key of its own', () async {
+      await rig.controller.connect();
+      final old = await rig.store.load();
+      final oldId = sto.devices.values.single.id;
+
+      final moved = await Rig.create(saved: old, machine: 'machine-guid-2');
+      final server = moved.fleet.add('203.0.113.9:41820', 11, region: 'sto')
+        ..inherit(sto);
+      await moved.publish(server, seq: 2);
+      await moved.controller.connect();
+
+      expect(moved.status.phase, Phase.connected);
+      final own = await moved.store.load();
+      expect(own.deviceKey, isNot(old.deviceKey));
+      expect(
+        moved.tunnel.log.first,
+        'install awgr-enroll',
+        reason: 'the address of the old phone is not tried',
+      );
+      final newId = encode(await deviceIdFrom('machine-guid-2'));
+      expect(server.devices.values.map((d) => d.id), [oldId, newId]);
+      expect(
+        moved.logs,
+        contains(
+          'the key was made on another device: making one for this device',
+        ),
+      );
+
+      await moved.controller.disconnect();
+      await moved.controller.connect();
+      expect((await moved.store.load()).deviceKey, own.deviceKey);
+    });
+
+    test('a key from before its device was written down is kept', () async {
+      await rig.controller.connect();
+      final before = await rig.store.load()
+        ..deviceKeyFor = null;
+
+      final updated = await Rig.create(saved: before);
+      final server = updated.fleet.add('203.0.113.9:41820', 11, region: 'sto')
+        ..inherit(sto);
+      await updated.publish(server, seq: 2);
+      await updated.controller.connect();
+
+      expect(updated.status.phase, Phase.connected);
+      final after = await updated.store.load();
+      expect(after.deviceKey, before.deviceKey);
+      expect(after.deviceKeyFor, encode(await deviceIdFrom('machine-guid-1')));
+      expect(updated.tunnel.log, isNot(contains('install awgr-enroll')));
+    });
   });
 }
 

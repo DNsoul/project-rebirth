@@ -21,7 +21,13 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Nothing of ours is copied to a backup or to another phone: the files hold
+         this device's own key, and a second phone with the same key cannot be let
+         in. From Android 12 a transfer between phones does not ask allowBackup,
+         only the rules in res/xml/data_extraction_rules.xml. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Rebirth"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

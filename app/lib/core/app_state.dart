@@ -12,6 +12,7 @@ class PersistedState {
     this.etag,
     this.releaseBlob,
     this.deviceKey,
+    this.deviceKeyFor,
     Map<String, String>? addresses,
     this.lastAddress,
   }) : addresses = addresses ?? {};
@@ -30,6 +31,7 @@ class PersistedState {
       etag: j['etag_has_release'] == true ? j['etag'] as String? : null,
       releaseBlob: j['release'] as String?,
       deviceKey: j['device_key'] as String?,
+      deviceKeyFor: j['device_key_for'] as String?,
       addresses: a is Map
           ? a.map((k, v) => MapEntry(k as String, v as String))
           : null,
@@ -64,6 +66,11 @@ class PersistedState {
   /// This device's own tunnel key, base64 as in a `.conf` file. Made once.
   String? deviceKey;
 
+  /// The device the key was made on: its id as the server knows it. This file
+  /// can be carried to another phone with everything else on it, and two devices
+  /// with one key cannot both be let in. Absent in files written before 1.4.8.
+  String? deviceKeyFor;
+
   /// The address each server has confirmed for this device, keyed by the
   /// server's public key.
   Map<String, String> addresses;
@@ -81,6 +88,7 @@ class PersistedState {
     if (etag != null) 'etag_has_release': true,
     if (releaseBlob != null) 'release': releaseBlob,
     if (deviceKey != null) 'device_key': deviceKey,
+    if (deviceKeyFor != null) 'device_key_for': deviceKeyFor,
     'addresses': addresses,
     if (lastAddress != null) 'last_address': lastAddress,
   };
