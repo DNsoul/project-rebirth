@@ -145,6 +145,55 @@ func (e *EnrollConfig) ForwardGuard() string {
 `, e.PeerAddress)
 }
 
+// InputGuard is the nftables chain that keeps the enrollment peer to what it is
+// for on the server itself: the registration service, and the ping a check of
+// the server starts with. Without it the peer reaches everything that listens
+// on the tunnel side, above all the resolver, and through a resolver anybody who
+// has the app could pass traffic out unapproved or flood it for everyone.
+//
+// An "accept" here only ends this chain; the machine's own firewall still has
+// its say.
+func (e *EnrollConfig) InputGuard() string {
+	if e == nil {
+		return ""
+	}
+	listen, err := netip.ParseAddrPort(e.Listen)
+	if err != nil {
+		return "" // Validate has refused such a configuration already
+	}
+	return fmt.Sprintf(`	chain enroll_input {
+		type filter hook input priority -10; policy accept;
+		ip saddr %[1]s ip daddr %[2]s udp dport %[3]d accept
+		ip saddr %[1]s icmp type echo-request accept
+		ip saddr %[1]s drop
+	}
+`, e.PeerAddress, listen.Addr(), listen.Port())
+}
+
+// natTable is the nftables table this node owns. Nothing else is touched, so
+// rules put there by anything else survive.
+const natTable = "awgnat"
+
+// Ruleset is the node's own nftables script: the way out for the tunnel subnet
+// and what keeps the enrollment peer in its place. It is here, apart from what
+// runs it, so that a server can be asked whether it accepts it before a node
+// that would not start without it is put there.
+//
+// Declaring the table, deleting it and declaring it again makes the script
+// idempotent: the first line creates the table when it is missing so the
+// delete always has something to remove.
+func (c *Config) Ruleset() string {
+	return fmt.Sprintf(`table ip %[1]s {}
+delete table ip %[1]s
+table ip %[1]s {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr %[2]s oifname != %[3]q masquerade
+	}
+%[4]s}
+`, natTable, c.Subnet, c.Interface, c.Enroll.ForwardGuard()+c.Enroll.InputGuard())
+}
+
 // Registry returns where the device list is kept.
 func (e *EnrollConfig) Registry() string {
 	if e.RegistryPath != "" {

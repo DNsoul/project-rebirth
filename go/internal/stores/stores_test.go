@@ -399,3 +399,18 @@ func TestRevocationsAreRankedByEpochAndCommandsByTime(t *testing.T) {
 		t.Error("the later command should win")
 	}
 }
+
+func TestReadEachSaysWhatEveryPlaceHoldsAndWhichCouldNotBeAsked(t *testing.T) {
+	a := &fakeStore{files: map[string]string{"c": "one"}}
+	b := &fakeStore{files: map[string]string{"c": "two"}}
+	set := &Set{Stores: []Store{a, b}}
+	got, err := set.ReadEach(context.Background(), "c")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	b.readErr = errors.New("down")
+	got, err = set.ReadEach(context.Background(), "c")
+	if err == nil || len(got) != 1 || got[0] != "one" {
+		t.Errorf("with a place down: %v, %v", got, err)
+	}
+}

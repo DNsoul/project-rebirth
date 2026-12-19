@@ -346,12 +346,12 @@ func (r *Registry) Plan(req *proto.EnrollRequest, now time.Time) (Plan, string) 
 }
 
 // staleVictim is the device that has gone unseen the longest, if that is long
-// enough to give its place away.
+// enough to give its place away. One the operator keeps never is.
 func (r *Registry) staleVictim(now time.Time) *Device {
 	var oldest *Device
 	for i := range r.devices {
 		d := &r.devices[i]
-		if oldest == nil || d.LastSeen < oldest.LastSeen {
+		if !d.Keep && (oldest == nil || d.LastSeen < oldest.LastSeen) {
 			oldest = d
 		}
 	}

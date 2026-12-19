@@ -273,6 +273,13 @@ func (p *fakePub) Current(context.Context) (*fleet.ConfigBody, uint64, error) {
 	return p.current, p.seq, nil
 }
 
+func (p *fakePub) PointsAt(_ context.Context, ip string) (bool, error) {
+	if p.currentErr != nil {
+		return false, p.currentErr
+	}
+	return p.current != nil && endpointHost(p.current.Endpoint) == ip, nil
+}
+
 func (p *fakePub) ReadInbox(context.Context) (Inbox, error) { return p.inbox, nil }
 
 func (p *fakePub) Reconcile(context.Context) (SyncState, error) {
@@ -376,7 +383,7 @@ func newRig(t *testing.T) *rig {
 		cloud:  cloud,
 		prov:   &fakeProv{ev: ev, cloud: cloud},
 		tester: &fakeTester{ev: ev, report: passingReport()},
-		pub:    &fakePub{ev: ev, seq: 10},
+		pub:    &fakePub{ev: ev, seq: 10, current: &fleet.ConfigBody{Endpoint: cfg.IP + ":41820"}},
 		host:   &fakeHost{running: true, pool: []byte(`[{"fake":"198.18.0.2"}]`)},
 		prober: &fakeProber{target: Reach{10, 10}, control: Reach{6, 6}},
 		j:      j,

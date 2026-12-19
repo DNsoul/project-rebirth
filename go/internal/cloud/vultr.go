@@ -73,7 +73,7 @@ func (p *vultrProvider) Create(ctx context.Context, spec Spec) (*Server, error) 
 func (p *vultrProvider) Get(ctx context.Context, id string) (*Server, error) {
 	inst, err := p.c.Instance(ctx, id)
 	if err != nil {
-		if strings.Contains(err.Error(), "404") {
+		if errors.Is(err, vultr.ErrNotFound) {
 			return nil, fmt.Errorf("vultr/%s: %w", id, ErrNotFound)
 		}
 		return nil, err
@@ -107,7 +107,7 @@ func (p *vultrProvider) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	err := p.c.DeleteInstance(ctx, id)
-	if err != nil && strings.Contains(err.Error(), "404") {
+	if errors.Is(err, vultr.ErrNotFound) {
 		return nil
 	}
 	return err

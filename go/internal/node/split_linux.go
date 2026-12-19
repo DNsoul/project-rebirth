@@ -157,7 +157,7 @@ func (n *Node) startSplit(ctx context.Context) error {
 	}()
 	go func() {
 		defer rt.wg.Done()
-		n.maintainPool(runCtx, pool, nft, cfg.PoolPath)
+		n.maintainPool(runCtx, pool, srv, cfg.PoolPath)
 	}()
 
 	n.split = rt
@@ -172,7 +172,7 @@ func (n *Node) startSplit(ctx context.Context) error {
 
 // maintainPool saves the mapping table regularly and drops mappings nobody has
 // asked for in a long while. It saves once more on the way out.
-func (n *Node) maintainPool(ctx context.Context, pool *splitdns.Pool, nft *splitdns.NFT, path string) {
+func (n *Node) maintainPool(ctx context.Context, pool *splitdns.Pool, srv *splitdns.Server, path string) {
 	save := time.NewTicker(poolSaveEvery)
 	defer save.Stop()
 	expire := time.NewTicker(expireEvery)
@@ -192,10 +192,8 @@ func (n *Node) maintainPool(ctx context.Context, pool *splitdns.Pool, nft *split
 		case <-save.C:
 			persist()
 		case <-expire.C:
-			for _, e := range pool.Expire(time.Now().Add(-poolMaxIdle)) {
-				if err := nft.Delete(e.Fake); err != nil {
-					n.log.Warn("could not remove an idle translation", "error", err)
-				}
+			if err := srv.Expire(time.Now().Add(-poolMaxIdle)); err != nil {
+				n.log.Warn("could not remove an idle translation", "error", err)
 			}
 		}
 	}

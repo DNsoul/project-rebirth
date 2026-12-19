@@ -3,6 +3,8 @@ package lifecycle
 import (
 	"fmt"
 	"time"
+
+	"awgrotator/internal/cloud"
 )
 
 // Trigger is why a move happens.
@@ -142,10 +144,15 @@ func NextAutoMove(p Policy, createdAt time.Time, jitter time.Duration, paidUntil
 
 // ageLimit is how old the server may get: the policy's limit, and for a
 // monthly server no later than MonthlyMargin before its paid month ends.
+//
+// A server whose next month the operator has paid for stays until that month
+// ends, even past the policy's limit: leaving earlier would throw the money away.
 func ageLimit(p Policy, createdAt time.Time, jitter time.Duration, paidUntil time.Time) time.Duration {
 	limit := p.MaxAge() + jitter
 	if !paidUntil.IsZero() {
-		if paid := paidUntil.Add(-MonthlyMargin).Sub(createdAt); paid < limit {
+		// A first month may be a calendar one, a day longer than PaidPeriod.
+		renewed := paidUntil.After(createdAt.Add(cloud.PaidPeriod + 3*24*time.Hour))
+		if paid := paidUntil.Add(-MonthlyMargin).Sub(createdAt); paid < limit || renewed {
 			limit = paid
 		}
 	}

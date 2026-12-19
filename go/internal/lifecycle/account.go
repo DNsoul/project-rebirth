@@ -92,6 +92,64 @@ func ShortOfMoney(a cloud.Account) bool {
 	return a.HasBalance && a.Price > 0 && a.Balance < a.Price
 }
 
+// paidUntil is when the paid period of a server paid by the month ends, or zero
+// for one paid by the hour. The provider's own date counts: the one it last
+// gave, or before it has answered the one written down earlier. Without either
+// it is a month from the start. A date that has passed on a server that is still
+// running means the next period has been paid too.
+func (m *Manager) paidUntil(now time.Time) time.Time {
+	t := m.Cfg.PaidUntil()
+	if t.IsZero() {
+		return t
+	}
+	if a := m.account; a != nil && !a.NextPayment.IsZero() {
+		t = a.NextPayment
+	} else if seen := m.J.Read().PaidSeen; seen != 0 {
+		t = time.Unix(seen, 0)
+	}
+	for !t.After(now) {
+		t = t.Add(cloud.PaidPeriod)
+	}
+	return t
+}
+
+// CertReminders are the days before the certificate runs out at which the
+// operator is told, most distant first. Nothing renews it but the operator's
+// own tool, and without it no new device gets in and no server can be replaced.
+var CertReminders = []int{60, 30, 14, 7, 3, 1, 0}
+
+// noteCert reminds the operator, once per step and in their daytime, that the
+// certificate is running out.
+func (m *Manager) noteCert(now time.Time) {
+	if !m.current || Quiet(now, m.Cfg.OwnerZone()) {
+		return
+	}
+	days := m.Cfg.CertDaysLeft(now)
+	reached := -1
+	for i, step := range CertReminders {
+		if days <= step {
+			reached = i
+		}
+	}
+	if reached < 0 {
+		return
+	}
+	key := func(step int) string { return fmt.Sprintf("cert:%d:%d", m.Cfg.Cert.NotAfter, step) }
+	if m.J.Read().Noticed(key(CertReminders[reached])) {
+		return
+	}
+	var keys []string
+	for _, step := range CertReminders[:reached+1] {
+		keys = append(keys, key(step))
+	}
+	if err := m.J.Update(func(j *Journal) { j.MarkNoticed(keys...) }); err != nil {
+		m.log().Warn("could not record a certificate reminder; not sending it", "error", err)
+		return
+	}
+	m.log().Info("reminding the operator that the certificate runs out", "days", days)
+	m.emit(Event{Kind: EventCert, Days: days})
+}
+
 // maybeAccount asks the provider about money and traffic when it is time.
 func (m *Manager) maybeAccount(ctx context.Context, now time.Time) {
 	if m.Accounts == nil || m.Cfg.InstanceID == "" {

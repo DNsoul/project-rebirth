@@ -30,10 +30,6 @@ import (
 	"awgrotator/internal/warp"
 )
 
-// natTable is the nftables table this node owns. Nothing else is touched, so
-// rules put there by anything else survive.
-const natTable = "awgnat"
-
 // StatusInterval is how often the status file is refreshed.
 const StatusInterval = 10 * time.Second
 
@@ -710,23 +706,10 @@ func (n *Node) enableForwarding(ctx context.Context) error {
 	return n.run(ctx, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
 }
 
-// configureNAT installs the masquerade rule for the tunnel subnet.
-//
-// Declaring the table, deleting it and declaring it again makes the script
-// idempotent: the first line creates the table when it is missing so the
-// delete always has something to remove.
+// configureNAT installs the masquerade rule for the tunnel subnet and the rules
+// that contain the enrollment peer.
 func (n *Node) configureNAT(ctx context.Context) error {
-	script := fmt.Sprintf(`table ip %[1]s {}
-delete table ip %[1]s
-table ip %[1]s {
-	chain postrouting {
-		type nat hook postrouting priority srcnat; policy accept;
-		ip saddr %[2]s oifname != %[3]q masquerade
-	}
-%[4]s}
-`, natTable, n.cfg.Subnet, n.cfg.Interface, n.cfg.Enroll.ForwardGuard())
-
-	return n.runStdin(ctx, script, "nft", "-f", "-")
+	return n.runStdin(ctx, n.cfg.Ruleset(), "nft", "-f", "-")
 }
 
 func (n *Node) run(ctx context.Context, name string, args ...string) error {

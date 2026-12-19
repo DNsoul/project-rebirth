@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -234,7 +235,11 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("vultr %s %s: %s: %s", method, path, resp.Status, errorMessage(raw))
+		err := fmt.Errorf("vultr %s %s: %s: %s", method, path, resp.Status, errorMessage(raw))
+		if resp.StatusCode == http.StatusNotFound {
+			return &notFoundError{err}
+		}
+		return err
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -256,3 +261,11 @@ func errorMessage(b []byte) string {
 	}
 	return string(b)
 }
+
+// ErrNotFound is what an answer "404" is, for errors.Is. The text of an error
+// must not be searched for the number: an instance's id can contain it.
+var ErrNotFound = errors.New("not found")
+
+type notFoundError struct{ error }
+
+func (*notFoundError) Is(target error) bool { return target == ErrNotFound }

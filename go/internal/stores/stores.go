@@ -117,6 +117,24 @@ func (s *Set) Read(ctx context.Context, names ...string) (map[string]string, err
 	return out, nil
 }
 
+// ReadEach returns what every place holds under name, one entry for each that
+// has it, whatever it is worth. The error names the places that could not be
+// asked; what the others hold is returned all the same.
+func (s *Set) ReadEach(ctx context.Context, name string) ([]string, error) {
+	var blobs []string
+	var errs []error
+	for _, v := range s.readAll(ctx, []string{name}) {
+		if v.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", v.store.Name(), v.err))
+			continue
+		}
+		if blob := v.files[name]; blob != "" {
+			blobs = append(blobs, blob)
+		}
+	}
+	return blobs, errors.Join(errs...)
+}
+
 // Outcome is what one place did with a write.
 type Outcome struct {
 	Store string

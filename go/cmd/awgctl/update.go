@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,7 +12,7 @@ import (
 	"awgrotator/internal/config"
 	"awgrotator/internal/deploy"
 	"awgrotator/internal/lifecycle"
-	"awgrotator/internal/node"
+	"awgrotator/internal/proto"
 	"awgrotator/internal/remote"
 	"awgrotator/internal/store"
 )
@@ -101,13 +100,15 @@ func cmdUpdate(args []string) error {
 
 	// The configuration the server is running with decides whether to expect
 	// the resolver, so read it from the server rather than assuming.
-	raw, err := cli.Run("cat " + deploy.ConfigPath)
+	cfgp, err := readNodeConfig(cli)
 	if err != nil {
 		return err
 	}
-	var cfg node.Config
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return fmt.Errorf("конфиг на сервере не читается: %w", err)
+	cfg := *cfgp
+	// The node does not start without its firewall rules, so whether the server
+	// takes the new ones is found out while the old node is still running.
+	if err := checkRuleset(cli, cfg.Ruleset()); err != nil {
+		return fmt.Errorf("узел не обновляю: %w", err)
 	}
 	if wantApproval != nil {
 		if cfg.Enroll == nil {
@@ -228,9 +229,18 @@ func refreshManagerConfig(cli *remote.Client, st *store.State, secrets config.Se
 	wantPlaces := placesFor(wantClouds)
 	sameClouds := reflect.DeepEqual(cfg.Clouds, wantClouds) && reflect.DeepEqual(cfg.Places, wantPlaces) &&
 		strings.Contains(raw, `"clouds"`)
-	if sameGitLab && sameBot && sameClouds {
+	// The certificate is renewed here, long before it runs out: nothing else
+	// does it for a server that is already running, and its replacements inherit
+	// the one it has.
+	cert, renewed, err := renewedCert(st, cfg, time.Now())
+	if err != nil {
+		// No reason to hold the rest of the update back.
+		logf("  ВНИМАНИЕ: %v", err)
+	}
+	if sameGitLab && sameBot && sameClouds && !renewed {
 		return nil
 	}
+	cfg.Cert = cert
 	cfg.GitLab, cfg.Telegram = wantGitLab, wantBot
 	cfg.Clouds, cfg.Places = wantClouds, wantPlaces
 	if err := cfg.Validate(); err != nil {
@@ -242,6 +252,9 @@ func refreshManagerConfig(cli *remote.Client, st *store.State, secrets config.Se
 	}
 	if err := cli.Upload(lifecycle.DefaultConfigPath, "0600", data); err != nil {
 		return err
+	}
+	if renewed {
+		logf("  сертификат серверов продлён до %s", time.Unix(cert.NotAfter, 0).Format("2006-01-02"))
 	}
 	switch {
 	case sameGitLab:
@@ -261,6 +274,27 @@ func refreshManagerConfig(cli *remote.Client, st *store.State, secrets config.Se
 		logf("  менеджер получил бота: отвечает %d владельцам, одобрение %s", len(wantBot.Owners), onOffWord(wantBot.Approval))
 	}
 	return nil
+}
+
+// certRenewBelow is how many days a certificate may have left before an update
+// renews it.
+const certRenewBelow = 180
+
+// renewedCert returns the certificate the server should have: the one it has
+// while that lasts, or a new one for the same key.
+func renewedCert(st *store.State, cfg *lifecycle.Config, now time.Time) (cert proto.Cert, renewed bool, err error) {
+	if cfg.CertDaysLeft(now) >= certRenewBelow {
+		return cfg.Cert, false, nil
+	}
+	cert, err = st.NewCert(certLifetime, now)
+	if err != nil {
+		return cfg.Cert, false, err
+	}
+	if cert.ServerPub != cfg.Cert.ServerPub || cert.Epoch < cfg.Cert.Epoch {
+		return cfg.Cert, false, fmt.Errorf("сертификат сервера кончается через %d дн., а продлить его нечем: "+
+			"у сервера другой ключ или поколение, чем в state/", cfg.CertDaysLeft(now))
+	}
+	return cert, true, nil
 }
 
 func onOffWord(b bool) string {

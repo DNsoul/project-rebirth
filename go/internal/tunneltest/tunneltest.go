@@ -218,6 +218,7 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	if t.Registration != nil {
 		add(checkRegistration(ctx, t))
 		add(checkEnrollmentIsContained(ctx, t))
+		add(checkEnrollmentCannotResolve(ctx, t))
 	}
 	return finish()
 }

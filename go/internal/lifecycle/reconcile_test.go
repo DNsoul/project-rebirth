@@ -405,3 +405,29 @@ func TestAConfigurationMayNameGitLabAndMustBeComplete(t *testing.T) {
 		t.Errorf("an older configuration no longer loads: %v", err)
 	}
 }
+
+func TestPointsAtLooksInEveryPlace(t *testing.T) {
+	p := newPublisherRig(t)
+	ctx := context.Background()
+	const ip = "203.0.113.10" // publishableBody's server
+
+	if got, err := p.pub.PointsAt(ctx, ip); got || err != nil {
+		t.Fatalf("with nothing published: %v, %v", got, err)
+	}
+	// Only GitHub takes it. The other place, still empty, must not hide that.
+	p.gitlab.writeErr = errors.New("502")
+	if _, err := p.pub.PublishConfig(ctx, publishableBody(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.pub.PointsAt(ctx, ip); !got || err != nil {
+		t.Errorf("published in one place: %v, %v", got, err)
+	}
+	if got, err := p.pub.PointsAt(ctx, "203.0.113.99"); got || err != nil {
+		t.Errorf("another server: %v, %v", got, err)
+	}
+	// The place that has it is out of reach: that is not a "no".
+	p.github.readErr = errors.New("timeout")
+	if got, err := p.pub.PointsAt(ctx, ip); got || err == nil {
+		t.Errorf("with the place that has it out of reach: %v, %v", got, err)
+	}
+}

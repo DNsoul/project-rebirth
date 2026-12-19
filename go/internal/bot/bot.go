@@ -402,6 +402,10 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 	case "dv":
 		edit(b.deviceView(ctx, arg))
 	case "nm":
+		if b.Manager.Snapshot().Moving {
+			notice = movingNotice
+			return
+		}
 		notice = b.renamePrompt(ctx, chat, arg)
 
 	case "ap", "dn", "rv!", "al", "fg":
@@ -443,6 +447,10 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 		edit(b.confirmRevoke(ctx, arg))
 
 	case "kp":
+		if b.Manager.Snapshot().Moving {
+			notice = movingNotice
+			return
+		}
 		id, on, _ := strings.Cut(arg, ":")
 		resp, err := b.Devices.Control(ctx, node.ControlRequest{Op: node.OpKeep, ID: id, Keep: on == "1"})
 		switch {
@@ -534,6 +542,10 @@ func (b *Bot) press(ctx context.Context, q *telegram.CallbackQuery) {
 		notice = "Эта кнопка устарела."
 	}
 }
+
+// movingNotice answers a change of what goes to the new server with the move: it
+// was copied when the move began, so a change made now would be lost with this one.
+const movingNotice = "Идёт переезд. Повторите через пару минут, на новом сервере."
 
 // act hands an action to the manager and returns the notice for the button.
 // The outcome arrives later as a message.

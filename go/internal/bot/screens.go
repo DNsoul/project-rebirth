@@ -555,6 +555,10 @@ func (b *Bot) renamed(ctx context.Context, m *telegram.Message) bool {
 	if !ok {
 		return false
 	}
+	if b.Manager.Snapshot().Moving {
+		b.reply(ctx, m.Chat.ID, view{text: movingNotice})
+		return true
+	}
 	label := telegram.Clean(strings.TrimSpace(m.Text))
 	if label == "-" {
 		label = ""

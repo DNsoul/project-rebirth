@@ -784,3 +784,26 @@ func TestForgettingEveryoneWarnsWithoutFavouritesAndRefusesWithoutApprovalOrDuri
 		t.Fatalf("with approval off: notice %q, devices %d", answers[len(answers)-1], len(r.srv.Overview(r.now).Devices))
 	}
 }
+
+func TestNothingThatMovesAlongIsChangedDuringAMove(t *testing.T) {
+	r := newRig(t)
+	r.mgr.set(func(s *lifecycle.Snapshot) { s.Moving = true })
+	for _, data := range []string{"kp:" + idOf(1) + ":1", "nm:" + idOf(1), "da:d:example.com", "dr:d:example.com", "dx:example.com", "dq"} {
+		r.bot.handle(context.Background(), press(owner, data))
+		_, _, answers := r.api.snapshot()
+		if got := answers[len(answers)-1]; got != movingNotice {
+			t.Errorf("%s: %q", data, got)
+		}
+	}
+}
+
+func TestTheCertificateReminderSaysWhatToDo(t *testing.T) {
+	soon := eventText(lifecycle.Event{Kind: lifecycle.EventCert, Days: 2})
+	over := eventText(lifecycle.Event{Kind: lifecycle.EventCert})
+	if !strings.HasPrefix(soon, "Сертификат серверов кончится через 2 дня.") || !strings.Contains(soon, "awgctl update -manager") {
+		t.Errorf("soon: %q", soon)
+	}
+	if !strings.HasPrefix(over, "Сертификат серверов кончился") || !strings.Contains(over, "awgctl update -manager") {
+		t.Errorf("over: %q", over)
+	}
+}

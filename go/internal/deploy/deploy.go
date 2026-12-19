@@ -8,6 +8,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -98,6 +99,44 @@ type Result struct {
 // Logf receives progress messages.
 type Logf func(format string, args ...any)
 
+// LeftoverError says that building a server failed and that the server could
+// not be removed afterwards: it is still running and costing money.
+type LeftoverError struct {
+	ID     string
+	Cause  error // why the server was not finished
+	Delete error // why it could not be removed
+}
+
+func (e *LeftoverError) Error() string {
+	return fmt.Sprintf("%v\nВНИМАНИЕ: сервер %s удалить не удалось (%v), удали его сам", e.Cause, e.ID, e.Delete)
+}
+
+func (e *LeftoverError) Unwrap() error { return e.Cause }
+
+// How hard a server that did not work out is tried to be removed. A provider
+// refuses while it is still installing one, which is just the state it is in
+// when waiting for it has run out.
+const cleanupTries = 6
+
+var cleanupPause = 15 * time.Second
+
+// remove deletes the server, trying again for a while when that is refused.
+func remove(p cloud.Provider, id string) error {
+	var err error
+	for i := 0; i < cleanupTries; i++ {
+		if i > 0 {
+			time.Sleep(cleanupPause)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err = p.Delete(ctx, id)
+		cancel()
+		if err == nil || errors.Is(err, cloud.ErrNotOurs) {
+			break
+		}
+	}
+	return err
+}
+
 // Provision creates the instance, installs the node and waits until it
 // reports itself up.
 //
@@ -130,23 +169,23 @@ func Provision(ctx context.Context, p cloud.Provider, req Request, logf Logf) (r
 		req.OnCreated(inst)
 	}
 
+	// Kept apart from inst, which is nil after a wait that ran out.
+	id := inst.ID
 	defer func() {
 		if err == nil {
 			return
 		}
-		logf("не получилось — удаляю сервер %s, чтобы он не висел на счёте", short(inst.ID))
-		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if delErr := p.Delete(cleanup, inst.ID); delErr != nil {
+		logf("не получилось — удаляю сервер %s, чтобы он не висел на счёте", short(id))
+		if delErr := remove(p, id); delErr != nil {
 			// Report it loudly: a leaked instance costs money.
-			err = fmt.Errorf("%w\nВНИМАНИЕ: сервер %s удалить не удалось (%v), удали его сам", err, inst.ID, delErr)
+			err = &LeftoverError{ID: id, Cause: err, Delete: delErr}
 		}
 	}()
 
 	logf("сервер %s создан, жду адрес…", short(inst.ID))
 	readyCtx, cancelReady := context.WithTimeout(ctx, ProvisionTimeout)
 	defer cancelReady()
-	inst, err = cloud.WaitReady(readyCtx, p, inst.ID)
+	inst, err = cloud.WaitReady(readyCtx, p, id)
 	if err != nil {
 		return nil, err
 	}

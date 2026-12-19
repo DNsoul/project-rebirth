@@ -33,6 +33,11 @@ type Publisher interface {
 	// Current reads and fully verifies the configuration that is published.
 	Current(ctx context.Context) (*fleet.ConfigBody, uint64, error)
 
+	// PointsAt reports whether any place tells the apps to use the server at
+	// ip. It is an error when none does but a place could not be read: that one
+	// may hold the answer.
+	PointsAt(ctx context.Context, ip string) (bool, error)
+
 	// ReadInbox returns the operator's command and revocation files.
 	ReadInbox(ctx context.Context) (Inbox, error)
 
@@ -58,6 +63,7 @@ type SyncState struct {
 // files are kept, which mirror each other and none of which is in charge.
 type Stores interface {
 	Read(ctx context.Context, names ...string) (map[string]string, error)
+	ReadEach(ctx context.Context, name string) ([]string, error)
 	Write(ctx context.Context, files map[string]string) (stores.Result, error)
 	Reconcile(ctx context.Context, names ...string) (stores.Report, error)
 }
@@ -221,6 +227,22 @@ func (p *StorePublisher) Current(ctx context.Context) (*fleet.ConfigBody, uint64
 		return nil, 0, err
 	}
 	return body, st.LastSeq, nil
+}
+
+// PointsAt implements Publisher.
+func (p *StorePublisher) PointsAt(ctx context.Context, ip string) (bool, error) {
+	blobs, err := p.Stores.ReadEach(ctx, proto.FileConfig)
+	trust := p.Cfg.Trust()
+	for _, blob := range blobs {
+		doc, _, openErr := trust.OpenDoc(blob, proto.KindConfig, p.now(), proto.State{})
+		if openErr != nil {
+			continue // no app would take it either
+		}
+		if body, parseErr := fleet.ParseBody([]byte(doc.Body)); parseErr == nil && endpointHost(body.Endpoint) == ip {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // ReadInbox implements Publisher.

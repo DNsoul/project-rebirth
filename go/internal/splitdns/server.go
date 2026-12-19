@@ -29,6 +29,11 @@ const (
 	cacheMin            = 5 * time.Second
 	cacheMax            = 60 * time.Second
 	cacheEntries        = 20000
+
+	// How long the slower upstream is waited for once the other has answered;
+	// see askBoth.
+	stragglerForeign = 300 * time.Millisecond
+	stragglerLocal   = time.Second
 )
 
 // DNS record types the server treats specially. dnsmessage has no constants
@@ -155,6 +160,21 @@ func (s *Server) Stats() Stats {
 // is decided afresh. It is called when the rules change.
 func (s *Server) Forget() { s.cache.clear() }
 
+// Expire drops the translations nobody has asked for since cutoff. It takes turns
+// with handing stand-ins out: an address freed here may be given out again at
+// once, and removing its old translation must not take the new one with it.
+func (s *Server) Expire(cutoff time.Time) error {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	var errs []error
+	for _, e := range s.cfg.Pool.Expire(cutoff) {
+		if err := s.cfg.Mapper.Delete(e.Fake); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Handle answers one query. It returns nil when the packet is not something
 // that deserves an answer, which for DNS means dropping it.
 func (s *Server) Handle(ctx context.Context, raw []byte) []byte {
@@ -279,28 +299,7 @@ func (s *Server) resolve(ctx context.Context, name string) (*resolution, error) 
 		return res, nil
 	}
 
-	type answer struct {
-		msg *dnsmessage.Message
-		err error
-	}
-	var primary, secondary answer
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		primary.msg, primary.err = s.cfg.Primary.Query(ctx, name, dnsmessage.TypeA)
-	}()
-	if s.cfg.Secondary != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			secondary.msg, secondary.err = s.cfg.Secondary.Query(ctx, name, dnsmessage.TypeA)
-		}()
-	} else {
-		secondary.err = errors.New("not configured")
-	}
-	wg.Wait()
+	primary, secondary := s.askBoth(ctx, name)
 
 	if primary.err != nil && secondary.err != nil {
 		return nil, fmt.Errorf("every upstream failed: %w", primary.err)
@@ -349,6 +348,63 @@ func (s *Server) resolve(ctx context.Context, name string) (*resolution, error) 
 	res.ttl = smallestTTL(pTTL, sTTL)
 	res.decision = s.cfg.Decider.Decide(name, res.addrs)
 	return s.remember(name, res), nil
+}
+
+// answer is what one upstream said.
+type answer struct {
+	msg *dnsmessage.Message
+	err error
+}
+
+// errLate stands for the answer of an upstream that was not waited for.
+var errLate = errors.New("did not answer in time")
+
+// askBoth asks both upstreams at once. When one has answered, the other is
+// waited for only a little longer, so that a silent one does not add its whole
+// timeout to every new name.
+//
+// How much longer depends on what the first answer says by itself. One foreign
+// address already settles that the name is tunnelled. Only local ones do not:
+// the other view is what could still show that part of the site is abroad, so it
+// is given more time before the name is let go direct.
+func (s *Server) askBoth(ctx context.Context, name string) (primary, secondary answer) {
+	if s.cfg.Secondary == nil {
+		msg, err := s.cfg.Primary.Query(ctx, name, dnsmessage.TypeA)
+		return answer{msg, err}, answer{err: errors.New("not configured")}
+	}
+	primary, secondary = answer{err: errLate}, answer{err: errLate}
+	ask := func(r Resolver) chan answer {
+		c := make(chan answer, 1) // never blocks: a late answer is dropped
+		go func() {
+			msg, err := r.Query(ctx, name, dnsmessage.TypeA)
+			c <- answer{msg, err}
+		}()
+		return c
+	}
+	pc, sc := ask(s.cfg.Primary), ask(s.cfg.Secondary)
+
+	var late <-chan time.Time
+	for pc != nil || sc != nil {
+		var got answer
+		select {
+		case got = <-pc:
+			primary, pc = got, nil
+		case got = <-sc:
+			secondary, sc = got, nil
+		case <-late:
+			return primary, secondary
+		}
+		if late == nil && got.err == nil && got.msg.RCode == dnsmessage.RCodeSuccess {
+			wait := stragglerForeign
+			if addrs, _ := addrsOf(got.msg); s.cfg.Decider.Decide(name, addrs).Verdict == Direct || len(addrs) == 0 {
+				wait = stragglerLocal
+			}
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			late = timer.C
+		}
+	}
+	return primary, secondary
 }
 
 func (s *Server) remember(name string, res *resolution) *resolution {

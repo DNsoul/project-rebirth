@@ -207,6 +207,10 @@ func (b *Bot) directAnswered(ctx context.Context, m *telegram.Message) bool {
 	if !ok {
 		return false
 	}
+	if b.Manager.Snapshot().Moving {
+		b.reply(ctx, m.Chat.ID, view{text: movingNotice})
+		return true
+	}
 	resp, err := b.Devices.Control(ctx, node.ControlRequest{Op: node.OpDirectAdd, Name: hostOf(m.Text)})
 	if err != nil || !resp.OK {
 		b.reply(ctx, m.Chat.ID, view{text: directRefusal(resp, err)})
@@ -239,6 +243,12 @@ func hostOf(s string) string {
 // pressDirect answers the buttons of the traffic sites and the list.
 func (b *Bot) pressDirect(ctx context.Context, chat int64, op, arg string, edit func(view)) (notice string) {
 	stale := "Список устарел, откройте его заново."
+	switch op {
+	case "da", "dr", "dx", "dq":
+		if b.Manager.Snapshot().Moving {
+			return movingNotice
+		}
+	}
 	switch op {
 	case "tv":
 		edit(b.trafficDevicesView(ctx, periodOf(arg)))

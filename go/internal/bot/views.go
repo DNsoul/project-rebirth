@@ -374,6 +374,12 @@ func eventText(e lifecycle.Event) string {
 		return fmt.Sprintf("Новый сервер готов: %s. Приложения переключатся сами. Дальше отвечаю с него.", regionName(e.Region))
 	case lifecycle.EventCurrent:
 		return fmt.Sprintf("Сервер на связи: %s, поколение %d.", regionName(e.Region), e.Generation)
+	case lifecycle.EventCert:
+		const renew = "Продлить: awgctl update -manager на компьютере, связь ни у кого не прервётся."
+		if e.Days <= 0 {
+			return "Сертификат серверов кончился: новые устройства не подключатся, переезды не пройдут.\n" + renew
+		}
+		return fmt.Sprintf("Сертификат серверов кончится через %d %s.\n%s", e.Days, plural(e.Days, "день", "дня", "дней"), renew)
 	case lifecycle.EventHealth:
 		switch e.Health {
 		case lifecycle.Blocked:

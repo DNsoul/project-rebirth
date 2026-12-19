@@ -426,9 +426,9 @@ func cmdSync(args []string) error {
 		return err
 	}
 	if changed {
-		fmt.Printf("Состояние обновлено: сервер %s, %s, %s\n", st.Server.ID[:8], st.Server.Region, st.Server.IP)
+		fmt.Printf("Состояние обновлено: сервер %s, %s, %s\n", shortID(st.Server.ID), st.Server.Region, st.Server.IP)
 	} else {
-		fmt.Printf("Состояние верно: сервер %s, %s, %s\n", st.Server.ID[:8], st.Server.Region, st.Server.IP)
+		fmt.Printf("Состояние верно: сервер %s, %s, %s\n", shortID(st.Server.ID), st.Server.Region, st.Server.IP)
 	}
 	return nil
 }

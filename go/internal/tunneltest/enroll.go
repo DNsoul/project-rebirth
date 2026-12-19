@@ -135,6 +135,30 @@ func checkEnrollmentIsContained(ctx context.Context, t Target) Check {
 		Detail: fmt.Sprintf("the server answers the enrollment peer, and %s is not reachable through it", probe)}
 }
 
+// checkEnrollmentCannotResolve looks whether the enrollment key can use the
+// server's resolver, which is a way out too, if a narrow one.
+//
+// It is told, not required: a manager that has been updated alone builds
+// replacements with the node program it has, and one from before the node
+// closed this must not keep a server from being replaced.
+func checkEnrollmentCannotResolve(ctx context.Context, t Target) Check {
+	const name = "enrollment key cannot use the resolver"
+	tnet, closeClient, err := connect(t.Registration.asTarget())
+	if err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	defer closeClient()
+	if err := pingUntil(ctx, tnet, netip.MustParseAddr("10.8.0.1")); err != nil {
+		return Check{Name: name, Detail: fmt.Sprintf("nothing can be concluded: %v", err)}
+	}
+	dnsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, _, err := queryA(dnsCtx, tnet, t.Resolver, "one.one.one.one"); err == nil {
+		return Check{Name: name, Detail: fmt.Sprintf("%s answers it: anyone with the app could use the resolver unapproved", t.Resolver)}
+	}
+	return Check{Name: name, OK: true, Detail: "no answer, as it should be"}
+}
+
 // pingUntil asks an address inside the tunnel until it answers or time is up.
 func pingUntil(ctx context.Context, n *netstack.Net, to netip.Addr) error {
 	for seq := 1; ; seq++ {

@@ -165,3 +165,28 @@ func TestDevicePoolLeavesTheReservedAddressesAlone(t *testing.T) {
 		}
 	}
 }
+
+// On the server itself the enrollment peer gets the registration service and a
+// ping, and nothing else that listens on the tunnel side.
+func TestTheEnrollmentPeerReachesOnlyRegistration(t *testing.T) {
+	rules := enrollConfig(t).Ruleset()
+	last := -1
+	for _, want := range []string{
+		"hook input priority -10",
+		"ip saddr 10.8.0.251 ip daddr 10.8.0.1 udp dport 7843 accept",
+		"ip saddr 10.8.0.251 icmp type echo-request accept",
+		"ip saddr 10.8.0.251 drop",
+	} {
+		i := strings.LastIndex(rules, want)
+		if i <= last {
+			t.Fatalf("%q is missing or out of order:\n%s", want, rules)
+		}
+		last = i
+	}
+	if !strings.Contains(rules, "hook forward") || !strings.Contains(rules, "masquerade") {
+		t.Errorf("the script lost the rest of its rules:\n%s", rules)
+	}
+	if strings.Count(rules, "{") != strings.Count(rules, "}") {
+		t.Errorf("unbalanced braces:\n%s", rules)
+	}
+}

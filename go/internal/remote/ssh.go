@@ -59,11 +59,16 @@ func Dial(ctx context.Context, host, user string, signer ssh.Signer, knownKey st
 	if err != nil {
 		return nil, err
 	}
+	// The timeout in cfg covers only a connection the ssh package opens itself. A
+	// machine that takes the connection and then says nothing, as one that is
+	// still starting may, would be waited for without end.
+	_ = netConn.SetDeadline(time.Now().Add(DialTimeout))
 	sshConn, chans, reqs, err := ssh.NewClientConn(netConn, addr, cfg)
 	if err != nil {
 		netConn.Close()
 		return nil, err
 	}
+	_ = netConn.SetDeadline(time.Time{})
 	return &Client{conn: ssh.NewClient(sshConn, chans, reqs), hostKey: seen}, nil
 }
 

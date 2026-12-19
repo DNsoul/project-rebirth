@@ -278,3 +278,20 @@ func TestTheOperatorsNameForADeviceSurvivesItRegisteringAgainAndARestart(t *test
 		t.Errorf("unknown device: %v", err)
 	}
 }
+
+func TestADeviceTheOperatorKeepsNeverGivesUpItsPlace(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	r := NewRegistry(filepath.Join(t.TempDir(), "r.json"), testPool(t),
+		Options{MaxDevices: 2, StaleAfter: 30 * 24 * time.Hour})
+	enrollOK(t, r, request(1, 1, "kept", t0), t0)
+	enrollOK(t, r, request(2, 2, "other", t0.Add(time.Hour)), t0.Add(time.Hour))
+	if _, err := r.SetKeep(request(1, 1, "kept", t0).DeviceID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	now := t0.Add(60 * 24 * time.Hour)
+	plan, refusal := r.Plan(request(3, 3, "third", now), now)
+	if refusal != "" || len(plan.Drop) != 1 || plan.Drop[0] != b64(2, proto.TunnelKeySize) {
+		t.Errorf("refusal %q, drop %v: want the device that is not kept", refusal, plan.Drop)
+	}
+}

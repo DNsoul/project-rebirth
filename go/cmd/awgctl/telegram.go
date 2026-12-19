@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
 	"awgrotator/internal/config"
@@ -84,7 +88,12 @@ func cmdTelegramLink(args []string) error {
 			return err
 		}
 		owner = found
-		fmt.Printf("Написал: %s, ID %d\n", owner.Name, owner.ID)
+		// Whoever is added can do everything the bot can, and anybody can write
+		// to a bot.
+		fmt.Printf("Написал: %s, ID %d\nЭто ваш аккаунт? Он сможет управлять сервером и пускать устройства. [да/нет] ", owner.Name, owner.ID)
+		if !saidYes(os.Stdin) {
+			return fmt.Errorf("не добавлен. Добавить без вопроса: awgctl telegram link -id %d", owner.ID)
+		}
 	}
 	if owner.ID <= 0 {
 		return fmt.Errorf("%d — не ID человека", owner.ID)
@@ -108,17 +117,44 @@ func cmdTelegramLink(args []string) error {
 	return nil
 }
 
+// saidYes reads one line and reports whether it agrees.
+func saidYes(in io.Reader) bool {
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "да", "д", "yes", "y":
+		return true
+	}
+	return false
+}
+
+// updateReader is the part of the Bot API firstWriter uses.
+type updateReader interface {
+	GetUpdates(ctx context.Context, offset int64, wait time.Duration) ([]telegram.Update, error)
+}
+
 // firstWriter waits for the first private message to the bot and returns who
-// sent it. It reads the bot's updates itself, so it must not run while a
+// sent it. What was written before it was asked for does not count: Telegram
+// keeps messages for a day, and a stranger's would be taken for the owner's. It reads the bot's updates itself, so it must not run while a
 // server is answering the bot: they would take each other's messages.
-func firstWriter(ctx context.Context, tg *telegram.Client, wait time.Duration) (store.TelegramOwner, error) {
+func firstWriter(ctx context.Context, tg updateReader, wait time.Duration) (store.TelegramOwner, error) {
 	deadline := time.Now().Add(wait)
 	var offset int64
+	// -1 asks for the last message there is and forgets the ones before it.
+	old, err := tg.GetUpdates(ctx, -1, 0)
+	if err != nil {
+		if telegram.IsConflict(err) {
+			return store.TelegramOwner{}, errBotBusy
+		}
+		return store.TelegramOwner{}, err
+	}
+	for _, u := range old {
+		offset = u.UpdateID + 1
+	}
 	for time.Now().Before(deadline) {
 		poll := min(time.Until(deadline), 30*time.Second)
 		ups, err := tg.GetUpdates(ctx, offset, poll)
 		if telegram.IsConflict(err) {
-			return store.TelegramOwner{}, errors.New("бота сейчас читает сервер; добавь ID вручную: awgctl telegram link -id <ID>")
+			return store.TelegramOwner{}, errBotBusy
 		}
 		if err != nil {
 			return store.TelegramOwner{}, err
@@ -136,6 +172,8 @@ func firstWriter(ctx context.Context, tg *telegram.Client, wait time.Duration) (
 	}
 	return store.TelegramOwner{}, errors.New("сообщение так и не пришло")
 }
+
+var errBotBusy = errors.New("бота сейчас читает сервер; добавь ID вручную: awgctl telegram link -id <ID>")
 
 func cmdTelegramUnlink(args []string) error {
 	fs := flag.NewFlagSet("telegram unlink", flag.ExitOnError)

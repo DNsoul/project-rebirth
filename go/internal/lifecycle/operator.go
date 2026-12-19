@@ -128,6 +128,7 @@ const (
 	EventPaid          EventKind = "paid"    // the next period has been paid
 	EventQuota         EventKind = "quota"   // a share of the traffic allowance is spent
 	EventHeavy         EventKind = "heavy"   // one device used a lot in a day
+	EventCert          EventKind = "cert"    // the certificate runs out soon
 )
 
 // Event is one such thing.
@@ -146,6 +147,10 @@ type Event struct {
 	Account   *cloud.Account
 	Percent   int
 	CreatedAt time.Time
+
+	// Days is how long the certificate still lasts, for EventCert; zero when it
+	// has run out.
+	Days int
 
 	// Heavy is the device, for EventHeavy.
 	Heavy *HeavyUsage
@@ -357,13 +362,13 @@ func (m *Manager) publishSnapshot(ctx context.Context) {
 		Watch:        m.watchSummary(),
 		Provider:     m.Cfg.Provider,
 		Billing:      m.Cfg.Billing,
-		PaidUntil:    m.Cfg.PaidUntil(),
+		PaidUntil:    m.paidUntil(now),
 		Places:       append([]PlaceConfig(nil), m.Cfg.Places...),
 		Moving:       m.moving,
 		Current:      m.current,
 		CurrentKnown: m.currentKnown,
 	}
-	if next, ok := NextAutoMove(m.Cfg.Policy, m.Cfg.CreatedTime(), time.Duration(j.AgeJitterSec)*time.Second, m.Cfg.PaidUntil()); ok {
+	if next, ok := NextAutoMove(m.Cfg.Policy, m.Cfg.CreatedTime(), time.Duration(j.AgeJitterSec)*time.Second, m.paidUntil(now)); ok {
 		s.NextAutoMove = next
 	}
 	if m.account != nil {

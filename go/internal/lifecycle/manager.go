@@ -298,13 +298,15 @@ func (m *Manager) Tick(ctx context.Context) error {
 
 	m.checkLocal(ctx, now)
 	m.checkExternal(ctx, now)
+	// Before the decision to move: when the paid period ends is part of it.
+	m.maybeAccount(ctx, now)
 
 	if err := m.maybeMove(ctx, now); err != nil {
 		return err
 	}
 	m.maybeWatch(ctx, now)
-	m.maybeAccount(ctx, now)
 	m.noteAccount(now)
+	m.noteCert(now)
 	m.maybeHeavy(ctx, now)
 	m.maybeStatus(ctx, now)
 	m.syncRoutes(ctx)
@@ -490,7 +492,7 @@ func (m *Manager) maybeMove(ctx context.Context, now time.Time) error {
 		Now:       now,
 		CreatedAt: m.Cfg.CreatedTime(),
 		AgeJitter: time.Duration(j.AgeJitterSec) * time.Second,
-		PaidUntil: m.Cfg.PaidUntil(),
+		PaidUntil: m.paidUntil(now),
 		Attempts:  j.AttemptTimes(),
 		Health:    m.tracker.Verdict(),
 		Command:   m.pending,
@@ -498,6 +500,23 @@ func (m *Manager) maybeMove(ctx context.Context, now time.Time) error {
 	m.why = decision.Reason
 	if !decision.Move {
 		return nil
+	}
+
+	// Only the server the apps use moves by itself. One that was replaced and is
+	// still running would publish a replacement of its own and take the apps
+	// away from the server they are on. If it cannot be told, a move could not be
+	// published either.
+	if m.pending == nil {
+		body, _, err := m.Pub.Current(ctx)
+		if err != nil {
+			m.why = decision.Reason + ", but it cannot be told whether the apps use this server"
+			m.log().Warn("not moving: cannot read what is published", "error", err)
+			return nil
+		}
+		if endpointHost(body.Endpoint) != m.Cfg.IP {
+			m.why = "the apps use another server, so this one does not move by itself"
+			return nil
+		}
 	}
 
 	m.log().Info("moving", "trigger", decision.Request.Trigger, "why", decision.Reason)
@@ -566,7 +585,7 @@ func (m *Manager) statusBody(ctx context.Context, now time.Time) (StatusBody, er
 		Watch:        m.watchSummary(),
 		UpdatedAt:    now.Unix(),
 	}
-	if next, ok := NextAutoMove(m.Cfg.Policy, m.Cfg.CreatedTime(), time.Duration(j.AgeJitterSec)*time.Second, m.Cfg.PaidUntil()); ok {
+	if next, ok := NextAutoMove(m.Cfg.Policy, m.Cfg.CreatedTime(), time.Duration(j.AgeJitterSec)*time.Second, m.paidUntil(now)); ok {
 		s.NextAutoMove = next.Unix()
 	}
 	if ours, err := m.Cloud.List(ctx); err == nil {

@@ -151,8 +151,8 @@ func cmdUp(args []string) error {
 	// built at the same moment and published unchanged, so what the manager
 	// later republishes is exactly what clients were given.
 	var body *fleet.ConfigBody
-	var filesFor func(inst *cloud.Server) ([]deploy.File, error)
 	var services []string
+	manager := func(*cloud.Server) ([]deploy.File, error) { return nil, nil }
 	if !*noManager {
 		logf("Собираю менеджер под Linux…")
 		managerBinary, err := buildLinux(root, "awgmgr")
@@ -160,7 +160,7 @@ func cmdUp(args []string) error {
 			return err
 		}
 		services = []string{lifecycle.ManagerService}
-		filesFor = func(inst *cloud.Server) ([]deploy.File, error) {
+		manager = func(inst *cloud.Server) ([]deploy.File, error) {
 			body = gen.Body(region, inst.IP, clientNet, time.Now())
 			cfg, err := buildManagerConfig(st, secrets, inst, place, cert, time.Now())
 			if err != nil {
@@ -171,6 +171,15 @@ func cmdUp(args []string) error {
 	}
 
 	previous := st.Server
+	// The devices come along from the server this one takes over from, read at
+	// the last moment so that nobody let in meanwhile is missed.
+	filesFor := func(inst *cloud.Server) ([]deploy.File, error) {
+		files, err := manager(inst)
+		if err != nil || previous.IP == "" {
+			return files, err
+		}
+		return append(files, carriedFrom(ctx, previous.IP, signer, st.ServerHostKey, logf)...), nil
+	}
 	res, err := deploy.Provision(ctx, provider, deploy.Request{
 		Location: region,
 		Billing:  place.Billing,
@@ -240,10 +249,7 @@ func cmdUp(args []string) error {
 			logf("Прежний сервер %s удалю через %s, чтобы подключённые успели перейти.",
 				shortID(previous.ID), oldServerGrace)
 			logf("Не закрывай окно, либо удали потом сам: awgctl down -id %s", previous.ID)
-			select {
-			case <-time.After(oldServerGrace):
-			case <-ctx.Done():
-			}
+			time.Sleep(oldServerGrace)
 			if err := prevCloud.Delete(context.Background(), previous.ID); err != nil {
 				logf("Удалить прежний сервер не удалось: %v", err)
 				logf("Удали сам: awgctl down -id %s", previous.ID)

@@ -281,6 +281,10 @@ func TestVultrRefusesUntaggedAndMonthly(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	// An id with the number in it must not make any failure look like "gone".
+	if err := p.Delete(ctx, "ab404cd"); err == nil {
+		t.Error("a failure of the provider was taken for a server that is gone")
+	}
 	if err := p.Delete(ctx, "mine"); !errors.Is(err, ErrNotOurs) {
 		t.Errorf("Delete(untagged) = %v", err)
 	}

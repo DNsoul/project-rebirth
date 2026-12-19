@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"awgrotator/internal/config"
+	"awgrotator/internal/deploy"
 	"awgrotator/internal/node"
 	"awgrotator/internal/remote"
 	"awgrotator/internal/splitdns"
@@ -74,11 +76,44 @@ func cmdSplitCheck(args []string) error {
 	}
 	defer cli.Close()
 
-	const path = "/tmp/awgsplit-check.nft"
-	if err := cli.Upload(path, "0600", []byte(nft.Ruleset())); err != nil {
+	if err := checkRuleset(cli, nft.Ruleset()); err != nil {
+		return fmt.Errorf("разделение трафика: %w", err)
+	}
+	fmt.Println("Правила разделения трафика сервер принимает.")
+	cfg, err := readNodeConfig(cli)
+	if err != nil {
 		return err
 	}
-	out, runErr := cli.Run("nft --version; nft -c -f " + path + " && echo OK-ПРАВИЛА-ПРИНЯТЫ; rm -f " + path)
-	fmt.Println(out)
-	return runErr
+	if err := checkRuleset(cli, cfg.Ruleset()); err != nil {
+		return fmt.Errorf("правила узла: %w", err)
+	}
+	fmt.Println("Правила узла сервер принимает.")
+	return nil
+}
+
+// readNodeConfig reads the configuration the server is running with.
+func readNodeConfig(cli *remote.Client) (*node.Config, error) {
+	raw, err := cli.Run("cat " + deploy.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	var cfg node.Config
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, fmt.Errorf("конфиг на сервере не читается: %w", err)
+	}
+	return &cfg, nil
+}
+
+// checkRuleset asks the server's nft whether it accepts a script, without
+// applying it.
+func checkRuleset(cli *remote.Client, script string) error {
+	const path = "/root/.awg-check.nft"
+	if err := cli.Upload(path, "0600", []byte(script)); err != nil {
+		return err
+	}
+	out, err := cli.Run("nft -c -f " + path + "; code=$?; rm -f " + path + "; exit $code")
+	if err != nil {
+		return fmt.Errorf("nft на сервере не принимает правила: %w\n%s", err, out)
+	}
+	return nil
 }

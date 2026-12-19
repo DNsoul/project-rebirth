@@ -243,7 +243,11 @@ func (e *Engine) Move(ctx context.Context, req MoveRequest) (*MoveResult, error)
 		place = pc
 		where := pc.Place()
 		region := where.Location
-		if err := e.J.Step(id, func(a *Attempt) { a.Region, a.Provider = region, where.Provider }); err != nil {
+		// The server of the place tried before, if there was one, is gone: its id
+		// must not be left standing next to this place's provider.
+		if err := e.J.Step(id, func(a *Attempt) {
+			a.Region, a.Provider, a.InstanceID, a.NewIP = region, where.Provider, "", ""
+		}); err != nil {
 			return fail(err)
 		}
 		body = nil
@@ -275,7 +279,15 @@ func (e *Engine) Move(ctx context.Context, req MoveRequest) (*MoveResult, error)
 			e.log().Warn("no server free there; trying the next place", "place", pc.ID, "error", err)
 			continue
 		}
-		// Provisioning removes anything it created before failing.
+		// Provisioning removes anything it created before failing. When it could
+		// not, the attempt stays open, so that the server is removed on a later
+		// pass instead of running on unseen.
+		var left *deploy.LeftoverError
+		if errors.As(err, &left) {
+			_ = e.J.Step(id, func(a *Attempt) { a.InstanceID, a.Error = left.ID, err.Error() })
+			e.log().Error("the move failed and its server could not be removed yet; will retry", "server", left.ID, "error", err)
+			return nil, fmt.Errorf("build the new server in %s: %w", pc.ID, err)
+		}
 		return fail(fmt.Errorf("build the new server in %s: %w", pc.ID, err))
 	}
 	region := place.Place().Location
@@ -325,7 +337,21 @@ func (e *Engine) Move(ctx context.Context, req MoveRequest) (*MoveResult, error)
 	// 6. Tell the clients.
 	seq, err := e.Pub.PublishConfig(ctx, body)
 	if err != nil {
-		return abandon(fmt.Errorf("publish: %w", err))
+		// An error does not mean nobody has the new configuration: a place may
+		// have taken it and its answer been lost. Deleting the server then would
+		// leave the apps with the address of a machine that is gone, so the
+		// places are asked first.
+		published, checkErr := e.publishedAfterAll(ctx, res.IP)
+		switch {
+		case checkErr != nil:
+			_ = e.J.Step(id, func(a *Attempt) { a.Error = "publish: " + err.Error() })
+			e.log().Error("cannot tell whether the new server was published; leaving it for the next pass",
+				"publish_error", err, "error", checkErr)
+			return nil, fmt.Errorf("publish: %w (and it is not known yet whether the apps were told: %v)", err, checkErr)
+		case !published:
+			return abandon(fmt.Errorf("publish: %w", err))
+		}
+		e.log().Warn("publishing reported a failure, but the new server is published; carrying on", "error", err)
 	}
 	published := e.now()
 	if err := e.J.Step(id, func(a *Attempt) {
@@ -341,6 +367,22 @@ func (e *Engine) Move(ctx context.Context, req MoveRequest) (*MoveResult, error)
 
 	e.log().Info("the new server is published", "region", region, "seq", seq)
 	return &MoveResult{AttemptID: id, Provider: provider, InstanceID: res.InstanceID, IP: res.IP, Region: region, Seq: seq}, nil
+}
+
+// publishSettle is how long after a failed publication the places are asked
+// what they hold: a request whose answer was lost may land a moment later.
+const publishSettle = 10 * time.Second
+
+// publishedAfterAll reports whether any place tells the apps to use ip, after
+// a publication that reported a failure. It works after a cancellation too: an
+// update that restarts the manager at this very moment is one way to get here.
+func (e *Engine) publishedAfterAll(ctx context.Context, ip string) (bool, error) {
+	look, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := e.sleep(look, publishSettle); err != nil {
+		return false, err
+	}
+	return e.Pub.PointsAt(look, ip)
 }
 
 // removeSuccessor deletes a server this engine created and is abandoning. It
@@ -759,6 +801,10 @@ func (e *Engine) Resume(ctx context.Context) error {
 	return nil
 }
 
+// unsettledFor is how long an unfinished move waits for every place to be
+// readable before the readable ones are taken at their word.
+const unsettledFor = 6 * time.Hour
+
 // resumeUnpublished decides what to do about a successor that was built but
 // not recorded as published.
 //
@@ -768,14 +814,26 @@ func (e *Engine) Resume(ctx context.Context) error {
 // thing to do. If the gist cannot be read, nothing is deleted: a server left
 // running for a while costs a few cents, a live one deleted costs the service.
 func (e *Engine) resumeUnpublished(ctx context.Context, a *Attempt) error {
-	current, _, err := e.Pub.Current(ctx)
+	// Every place is asked: one that took the publication may be out of reach
+	// while another still shows the configuration from before.
+	published, err := false, error(nil)
+	if a.NewIP != "" {
+		published, err = e.Pub.PointsAt(ctx, a.NewIP)
+		if err != nil && e.now().Sub(time.Unix(a.StartedAt, 0)) > unsettledFor {
+			// A place that has been out of reach for hours must not hold up
+			// everything else for good: what the others say has to do.
+			if current, _, curErr := e.Pub.Current(ctx); curErr == nil {
+				published, err = endpointHost(current.Endpoint) == a.NewIP, nil
+			}
+		}
+	}
 	if err != nil {
 		e.log().Warn("cannot tell whether the unfinished move was published; leaving the new server alone",
 			"attempt", a.ID, "error", err)
 		return nil
 	}
 
-	if endpointHost(current.Endpoint) == a.NewIP && a.NewIP != "" {
+	if published {
 		e.log().Info("the unfinished move had in fact been published; carrying on with it", "attempt", a.ID)
 		published := e.now()
 		if err := e.J.Step(a.ID, func(x *Attempt) {
@@ -798,7 +856,10 @@ func (e *Engine) resumeUnpublished(ctx context.Context, a *Attempt) error {
 	}
 	return e.J.Step(a.ID, func(x *Attempt) {
 		x.State = StateFailed
-		x.Error = "interrupted before publishing; the unused new server was removed"
+		if x.Error == "" {
+			x.Error = "interrupted before publishing"
+		}
+		x.Error += "; the unused new server was removed"
 	})
 }
 

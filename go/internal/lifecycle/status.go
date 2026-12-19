@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 
 	"awgrotator/internal/node"
@@ -88,12 +89,17 @@ func Summarize(s node.Status) *NodeSummary {
 	return sum
 }
 
+// addressInText finds IPv4 addresses in an error: one from deep down may quote a
+// server's, and the status is readable by anyone who has the app.
+var addressInText = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`)
+
 // SummaryOf describes an attempt for the status.
 func SummaryOf(a *Attempt) *MoveSummary {
 	if a == nil {
 		return nil
 	}
-	return &MoveSummary{At: a.StartedAt, Trigger: a.Trigger, State: a.State, Error: a.Error}
+	return &MoveSummary{At: a.StartedAt, Trigger: a.Trigger, State: a.State,
+		Error: addressInText.ReplaceAllString(a.Error, "<address>")}
 }
 
 // ParseStatus reads a published status body.
