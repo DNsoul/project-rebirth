@@ -1914,19 +1914,21 @@ void main() {
 
           expect(shown?.phase, Phase.connecting);
           expect(shown?.approvalCode, matches(RegExp(r'^\d{4}$')));
+          expect(
+            whileWaiting,
+            ['awgr-enroll'],
+            reason:
+                'the dead tunnel keeps every site from opening, and has the '
+                'key of the one to come',
+          );
+          expect(namesWhileWaiting, isNull);
           if (android) {
+            final log = rig.tunnel.log;
             expect(
-              whileWaiting,
-              ['awgr-a', 'awgr-enroll'],
+              log.lastIndexOf('install awgr-b'),
+              lessThan(log.lastIndexOf('uninstall awgr-enroll')),
               reason: 'with no tunnel left the VPN service would stop',
             );
-          } else {
-            expect(
-              whileWaiting,
-              ['awgr-enroll'],
-              reason: 'the dead tunnel would keep every site from opening',
-            );
-            expect(namesWhileWaiting, isNull);
           }
           expect(rig.status.phase, Phase.connected, reason: rig.status.message);
           expect(rig.status.approvalCode, isEmpty);

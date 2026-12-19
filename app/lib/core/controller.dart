@@ -253,6 +253,9 @@ class ConnectionController implements ConnectionView, ReleaseSource {
   /// the regular poll, leave it to that one.
   bool _wakeHandling = false;
 
+  /// The registration tunnel is still up, to be removed once the next one is made.
+  bool _enrollHeld = false;
+
   /// How long the nudge after the phone has slept waits for the server's answer
   /// before the usual look takes over. Answers come in a third of a second on
   /// Wi-Fi and in about five on mobile data (2026-11 logs).
@@ -1123,14 +1126,12 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     _waitingForOwner(code);
     // The dead tunnel holds the stand-in addresses, and every name goes to it:
     // left there, nothing on the machine would open until the owner answers.
-    // Where only one tunnel has the interface (Android) the registration one
-    // has taken it already. The old one stays there until the end, because with
-    // no tunnel left the VPN service stops, and the system may refuse to start
-    // it again from the background.
-    if (!tunnel.oneAtATime) {
-      await _quiet(() => tunnel.uninstall(lost.slot));
-      await _quiet(_giveBackNames);
-    }
+    // It has to go for another reason too: it has the key of the one to come,
+    // and goes on calling the server. Once the owner has said yes the server
+    // knows that key again and answers whichever of the two spoke last, so the
+    // new one carried nothing (Android emulator, 2026-12-19).
+    await _quiet(() => tunnel.uninstall(lost.slot));
+    await _quiet(_giveBackNames);
   }
 
   /// Takes [next] into use, with the timers if a wait for the owner stopped them.
@@ -1559,12 +1560,19 @@ class ConnectionController implements ConnectionView, ReleaseSource {
             : null,
       );
       _log('registered on ${body.region} ${body.endpoint} as $registered');
-      if (!await attempt(
-        registered,
-        const Duration(seconds: 25),
-        const Duration(seconds: 10),
-      )) {
-        throw ConnectException(await _registeredButSilent(body, token));
+      try {
+        if (!await attempt(
+          registered,
+          const Duration(seconds: 25),
+          const Duration(seconds: 10),
+        )) {
+          throw ConnectException(await _registeredButSilent(body, token));
+        }
+      } finally {
+        if (_enrollHeld) {
+          _enrollHeld = false;
+          await _quiet(() => tunnel.uninstall(enrollSlot));
+        }
       }
       address = registered;
     }
@@ -1711,6 +1719,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       keepalive: 3,
     );
     final transport = transportFactory();
+    var granted = false;
     try {
       token.check();
       // The same words as just before: only the stage moves on, to the tunnel.
@@ -1734,7 +1743,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       // so the two can be matched over the phone.
       final code = await approvalCode(identity.publicKey);
       var told = false;
-      return await registerDevice(
+      final address = await registerDevice(
         transport: transport,
         contentKey: bootstrap.contentKey,
         deviceId: identity.id,
@@ -1752,6 +1761,8 @@ class ConnectionController implements ConnectionView, ReleaseSource {
                 await onPending(code);
               },
       );
+      granted = true;
+      return address;
     } on TimeoutException {
       _log('registration timed out: ${transport.describe()}');
       throw ConnectException(
@@ -1759,7 +1770,15 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       );
     } finally {
       await transport.close();
-      await _quiet(() => tunnel.uninstall(enrollSlot));
+      // This may be the only tunnel there is, after a wait in the background. On
+      // Android the VPN service stops with the last one, and the system may
+      // refuse to start it again while the app is not on the screen, so this one
+      // stays until the next has been made. Its key is its own, and the two do
+      // not get in each other's way.
+      _enrollHeld = granted && tunnel.oneAtATime;
+      if (!_enrollHeld) {
+        await _quiet(() => tunnel.uninstall(enrollSlot));
+      }
     }
   }
 
