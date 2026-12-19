@@ -6,5 +6,5 @@
 /// It grows with every release.
 library;
 
-const appVersion = '1.4.7';
-const appBuild = 15;
+const appVersion = '1.4.8';
+const appBuild = 16;
