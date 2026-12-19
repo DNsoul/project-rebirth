@@ -57,7 +57,7 @@ Future<String> registerDevice({
   Future<void> Function(Duration)? sleep,
   Random? random,
   CancelToken? cancel,
-  void Function()? onPending,
+  FutureOr<void> Function()? onPending,
   Duration pendingEvery = const Duration(seconds: 10),
 }) async {
   final clock = now ?? DateTime.now;
@@ -97,7 +97,7 @@ Future<String> registerDevice({
 
     if (response.granted) return response.address;
     if (response.error == enrollPending && onPending != null) {
-      onPending();
+      await onPending();
       final pause = wait(pendingEvery);
       await (cancel == null ? pause : cancel.guard(pause));
       // The server answered; only its silence from here on counts.

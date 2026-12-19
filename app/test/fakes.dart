@@ -257,6 +257,13 @@ class FakeServer {
     denied.add(deviceId);
   }
 
+  /// Takes a device off the list without refusing it, as "forget all" does: its
+  /// tunnel goes quiet, and it waits for the owner if it asks again.
+  void forget(String deviceId) {
+    devices.removeWhere((_, d) => d.id == deviceId);
+    asksOwner = true;
+  }
+
   /// The devices this server knows, by tunnel public key (standard base64):
   /// their identifier and the address on record.
   final Map<String, ({String id, String address})> devices = {};

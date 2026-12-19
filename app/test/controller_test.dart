@@ -1864,6 +1864,156 @@ void main() {
       expect(rig.dns.enabledFor, isNull);
     });
 
+    test('a forgotten device shows the code soon after the press', () async {
+      await rig.controller.connect();
+      final id = sto.devices.values.single.id;
+      await rig.controller.disconnect();
+      sto.forget(id);
+      final pressed = rig.clock.now();
+      Duration? shownAfter;
+      sto.onWaiting = (id) {
+        if (sto.waiting[id]! >= 2) sto.approve(id);
+      };
+      final sub = rig.controller.statusStream.listen((s) {
+        if (s.approvalCode.isNotEmpty) {
+          shownAfter ??= rig.clock.now().difference(pressed);
+        }
+      });
+      await rig.controller.connect();
+      await sub.cancel();
+
+      expect(rig.status.phase, Phase.connected, reason: rig.status.message);
+      expect(shownAfter, isNotNull);
+      expect(shownAfter, lessThan(const Duration(seconds: 12)));
+    });
+
+    for (final android in [false, true]) {
+      final where = android ? 'a phone' : 'Windows';
+
+      test(
+        'a device forgotten while connected shows the code and connects once '
+        'the owner says yes ($where)',
+        () async {
+          rig.tunnel.oneAtATime = android;
+          await rig.controller.connect();
+          final id = sto.devices.values.single.id;
+          sto.forget(id);
+          List<String>? whileWaiting;
+          String? namesWhileWaiting;
+          AppStatus? shown;
+          sto.onWaiting = (id) {
+            if (sto.waiting[id]! < 3) return;
+            whileWaiting = rig.tunnels;
+            namesWhileWaiting = rig.dns.enabledFor;
+            shown = rig.status;
+            sto.approve(id);
+          };
+
+          net.add(true);
+          await settle();
+
+          expect(shown?.phase, Phase.connecting);
+          expect(shown?.approvalCode, matches(RegExp(r'^\d{4}$')));
+          if (android) {
+            expect(
+              whileWaiting,
+              ['awgr-a', 'awgr-enroll'],
+              reason: 'with no tunnel left the VPN service would stop',
+            );
+          } else {
+            expect(
+              whileWaiting,
+              ['awgr-enroll'],
+              reason: 'the dead tunnel would keep every site from opening',
+            );
+            expect(namesWhileWaiting, isNull);
+          }
+          expect(rig.status.phase, Phase.connected, reason: rig.status.message);
+          expect(rig.status.approvalCode, isEmpty);
+          expect(rig.tunnels, hasLength(1));
+          expect(rig.tunnel.carries(rig.tunnels.single), isTrue);
+          expect(rig.dns.enabledFor, isNotNull);
+        },
+      );
+    }
+
+    test(
+      'the wait of a device forgotten while connected can be called off',
+      () async {
+        await rig.controller.connect();
+        sto.forget(sto.devices.values.single.id);
+        sto.onWaiting = (id) {
+          if (sto.waiting[id]! >= 2) unawaited(rig.controller.cancel());
+        };
+        net.add(true);
+        await settle();
+        expect(rig.status.phase, Phase.idle, reason: rig.status.message);
+        expect(rig.tunnels, isEmpty);
+        expect(rig.dns.enabledFor, isNull);
+
+        // And the button works again afterwards.
+        sto.onWaiting = sto.approve;
+        await rig.controller.connect();
+        expect(rig.status.phase, Phase.connected, reason: rig.status.message);
+      },
+    );
+
+    test('a device forgotten while connected can be disconnected while it '
+        'waits', () async {
+      await rig.controller.connect();
+      sto.forget(sto.devices.values.single.id);
+      sto.onWaiting = (id) {
+        if (sto.waiting[id]! == 2) unawaited(rig.controller.disconnect());
+      };
+      net.add(true);
+      await settle();
+      expect(rig.status.phase, Phase.idle, reason: rig.status.message);
+      expect(rig.tunnels, isEmpty);
+    });
+
+    test(
+      'a device forgotten while connected and then refused is told so',
+      () async {
+        await rig.controller.connect();
+        sto.forget(sto.devices.values.single.id);
+        sto.onWaiting = (id) {
+          if (sto.waiting[id]! >= 2) sto.revoke(id);
+        };
+        net.add(true);
+        await settle();
+        expect(rig.status.phase, Phase.failed);
+        expect(rig.status.message, contains('закрыл доступ'));
+        expect(rig.tunnels, isEmpty);
+      },
+    );
+
+    test('a forgotten device whose server has also been replaced waits on the '
+        'new one, with the code', () async {
+      await rig.controller.connect();
+      sto.alive = false;
+      rig.tunnel.handshakeAge = const Duration(minutes: 5);
+      await rig.controller.checkHealthNow();
+      await settle();
+      expect(rig.status.lostContact, isTrue, reason: rig.status.describe());
+
+      rig.tunnel.handshakeAge = null;
+      final waw = rig.fleet.add('198.51.100.7:41820', 22, region: 'waw')
+        ..asksOwner = true;
+      await rig.publish(waw);
+      final codes = <String>[];
+      waw.onWaiting = (id) {
+        if (waw.waiting[id]! < 3) return;
+        codes.add(rig.status.approvalCode);
+        waw.approve(id);
+      };
+      await rig.controller.pollNow();
+
+      expect(codes.single, matches(RegExp(r'^\d{4}$')));
+      expect(rig.status.phase, Phase.connected, reason: rig.status.message);
+      expect(rig.status.region, 'waw');
+      expect(rig.tunnels, hasLength(1));
+    });
+
     test('a new server that wants the owner to approve this device does not '
         'take the working connection away', () async {
       await rig.controller.connect();

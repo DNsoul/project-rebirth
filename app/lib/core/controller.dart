@@ -637,6 +637,8 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       return;
     }
 
+    // Read before the screen says "moving", which starts a status of its own.
+    final silent = _status.lostContact;
     _log('a new server is published: ${body.region} ${body.endpoint}');
     _emit(
       AppStatus(
@@ -647,8 +649,13 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       ),
     );
     try {
-      final next = await _bringUp(body, previous: active, token: token);
-      _active = next;
+      final next = await _bringUp(
+        body,
+        previous: active,
+        token: token,
+        waitIfForgotten: silent,
+      );
+      _carryOn(next);
       _retryNewServerAfter = null;
       _emit(
         AppStatus(Phase.connected, region: next.body.region, since: next.since),
@@ -657,7 +664,9 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       // Whoever cancelled has either asked to disconnect, which is handled
       // there, or to stay where it is.
       _log('switch: cancelled');
-      if (!_stopping) {
+      if (_active == null) {
+        await _endWait();
+      } else if (!_stopping) {
         await _reattach(active);
         _emit(
           AppStatus(
@@ -673,7 +682,9 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       // server has the same refusal. A new server that only wants the owner's
       // word is different: the old one still carries the traffic, so the app
       // stays on it and asks again later, like for a server that does not answer.
-      if (e is EnrollRefused && e.reason == enrollDenied) {
+      // With the old one silent the app has waited for that word instead, and
+      // has no tunnel to go back to.
+      if (_active == null || e is EnrollRefused && e.reason == enrollDenied) {
         await _endShutOut(e);
         return;
       }
@@ -959,8 +970,13 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       await _logWhy(active.slot, null);
       _setContact(lost: true, recovering: true);
       final rebuildFrom = _now();
-      final next = await _bringUp(active.body, previous: active, token: token);
-      _active = next;
+      final next = await _bringUp(
+        active.body,
+        previous: active,
+        token: token,
+        waitIfForgotten: true,
+      );
+      _carryOn(next);
       _emit(
         AppStatus(Phase.connected, region: next.body.region, since: next.since),
       );
@@ -974,8 +990,11 @@ class ConnectionController implements ConnectionView, ReleaseSource {
       }
     } on Cancelled {
       _log('network: cancelled');
+      if (_active == null) {
+        await _endWait();
+      }
     } catch (e) {
-      if (_shutOut(e)) {
+      if (_active == null || _shutOut(e)) {
         await _endShutOut(e);
         return;
       }
@@ -1076,11 +1095,60 @@ class ConnectionController implements ConnectionView, ReleaseSource {
   /// Takes the tunnel down and says why. It runs inside the operation that
   /// found out, so it does its own clearing up rather than queue another.
   Future<void> _endShutOut(Object e) async {
-    _log('the server shut this device out: $e');
+    _log('the connection is over: $e');
     _stopTimers();
     await _teardownQuietly();
     _active = null;
     _emit(AppStatus(Phase.failed, message: explain(e)));
+  }
+
+  /// The server no longer knows this device and wants the owner's word, and the
+  /// tunnel [lost] is dead with it. From here on this is a connection being made,
+  /// with the code on the screen, rather than one being repaired: the person has
+  /// to read the digits out, and can call it off. [_active] is null from now
+  /// until the owner has said yes.
+  Future<void> _forgotten(_Active lost, String code) async {
+    if (_active != null) {
+      _log('the server has forgotten this device');
+      _stopTimers();
+      _active = null;
+      _emit(
+        AppStatus(
+          Phase.connecting,
+          region: lost.body.region,
+          step: ConnectStep.server,
+        ),
+      );
+    }
+    _waitingForOwner(code);
+    // The dead tunnel holds the stand-in addresses, and every name goes to it:
+    // left there, nothing on the machine would open until the owner answers.
+    // Where only one tunnel has the interface (Android) the registration one
+    // has taken it already. The old one stays there until the end, because with
+    // no tunnel left the VPN service stops, and the system may refuse to start
+    // it again from the background.
+    if (!tunnel.oneAtATime) {
+      await _quiet(() => tunnel.uninstall(lost.slot));
+      await _quiet(_giveBackNames);
+    }
+  }
+
+  /// Takes [next] into use, with the timers if a wait for the owner stopped them.
+  void _carryOn(_Active next) {
+    final waited = _active == null;
+    _active = next;
+    if (waited) {
+      _startTimers();
+    }
+  }
+
+  /// The wait for the owner was called off. A disconnect clears up by itself.
+  Future<void> _endWait() async {
+    if (_stopping) {
+      return;
+    }
+    await _teardownQuietly();
+    _emit(const AppStatus(Phase.idle));
   }
 
   /// Says whether the server answers, and whether the connection is being
@@ -1379,10 +1447,15 @@ class ConnectionController implements ConnectionView, ReleaseSource {
   /// Brings the tunnel up against [body]. With [previous], the old tunnel is
   /// kept until the new one works and is removed only then. If [token] is
   /// cancelled, or anything fails, whatever was started here is taken down again.
+  ///
+  /// [waitIfForgotten] says that [previous] carries nothing any more: if the
+  /// server wants the owner's word first, it is let go and the word waited for
+  /// ([_forgotten]).
   Future<_Active> _bringUp(
     ConfigBody body, {
     required _Active? previous,
     required CancelToken token,
+    bool waitIfForgotten = false,
   }) async {
     final state = await _loadState();
     final identity = await _identity();
@@ -1450,15 +1523,18 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     // What the server has already confirmed for this device is tried first, then
     // what the last server called it: servers hand their devices on, so a new
     // one usually already knows this one.
-    final known = state.addresses[serverKey];
-    final guess = known ?? state.lastAddress;
+    //
+    // Not for long: a server that has forgotten the device stays silent, and
+    // the code to read out to the owner comes only after this. With 20 seconds
+    // here it took 27 to appear, and people gave up before it did (2026-12-19
+    // log). Giving up too early costs little: a device the server does know gets
+    // the same address back at once.
+    final guess = state.addresses[serverKey] ?? state.lastAddress;
     String? address;
     if (guess != null) {
       final ok = await attempt(
         guess,
-        known != null
-            ? const Duration(seconds: 20)
-            : const Duration(seconds: 8),
+        const Duration(seconds: 8),
         const Duration(seconds: 8),
       );
       if (ok) {
@@ -1468,15 +1544,19 @@ class ConnectionController implements ConnectionView, ReleaseSource {
 
     if (address == null) {
       say('Регистрирую это устройство…');
-      // Only a connection the person is watching waits for the owner's approval:
-      // they see the code and can cancel. A move or a repair in the background
-      // that finds the device unknown gives up instead, and says why.
+      // A connection the person is watching waits for the owner's approval, and
+      // so does a repair of one that is dead. A move away from a server that
+      // still works gives up instead, and stays where it is.
       final registered = await _register(
         body,
         identity,
         token,
         say,
-        waitForApproval: previous == null,
+        onPending: previous == null
+            ? _waitingForOwner
+            : waitIfForgotten
+            ? (code) => _forgotten(previous, code)
+            : null,
       );
       _log('registered on ${body.region} ${body.endpoint} as $registered');
       if (!await attempt(
@@ -1614,7 +1694,7 @@ class ConnectionController implements ConnectionView, ReleaseSource {
     _Identity identity,
     CancelToken token,
     void Function(String, [ConnectStep?]) say, {
-    required bool waitForApproval,
+    required FutureOr<void> Function(String code)? onPending,
   }) async {
     final info = body.enroll;
     if (info == null) {
@@ -1663,14 +1743,13 @@ class ConnectionController implements ConnectionView, ReleaseSource {
         now: _now,
         sleep: _sleep,
         cancel: token,
-        onPending: !waitForApproval
+        onPending: onPending == null
             ? null
-            : () {
-                if (!told) {
-                  told = true;
-                  _log('registration: waiting for the owner, code $code');
-                }
-                _waitingForOwner(code);
+            : () async {
+                if (told) return;
+                told = true;
+                _log('registration: waiting for the owner, code $code');
+                await onPending(code);
               },
       );
     } on TimeoutException {
