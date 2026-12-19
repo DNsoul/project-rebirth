@@ -13,6 +13,21 @@ final since = DateTime.utc(2026, 11, 7, 12);
 
 void main() {
   group('what the icon in the notification area says', () {
+    test('the code to read out to the owner, and the usual words once the '
+        'wait is over', () {
+      final s = trayStateFor(
+        const AppStatus(Phase.connecting, approvalCode: '0427'),
+      );
+      expect(s.statusLine, 'Ждём одобрения. Код: 0427');
+      expect(s.tooltip, 'Rebirth: ждём одобрения, код 0427');
+      expect(s.toggleLabel, 'Отменить');
+      expect(s.toggleEnabled, isTrue);
+      expect(
+        trayStateFor(const AppStatus(Phase.connecting)).statusLine,
+        'Подключаюсь…',
+      );
+    });
+
     test('disconnected: grey, and offers to connect', () {
       final s = trayStateFor(const AppStatus(Phase.idle));
       expect(s.icon, TrayIcon.idle);

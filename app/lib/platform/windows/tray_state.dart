@@ -100,6 +100,16 @@ TrayState trayStateFor(AppStatus s) {
         toggleLabel: 'Подключить',
         toggleEnabled: true,
       );
+    // The code has to be read out to the owner, and the app may well be closed
+    // while it waits: on a phone this line is the notification.
+    case Phase.connecting when s.approvalCode.isNotEmpty:
+      return TrayState(
+        icon: TrayIcon.busy,
+        tooltip: 'Rebirth: ждём одобрения, код ${s.approvalCode}',
+        statusLine: 'Ждём одобрения. Код: ${s.approvalCode}',
+        toggleLabel: 'Отменить',
+        toggleEnabled: true,
+      );
     case Phase.connecting:
       return const TrayState(
         icon: TrayIcon.busy,
