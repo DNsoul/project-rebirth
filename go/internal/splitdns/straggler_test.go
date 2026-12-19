@@ -3,6 +3,7 @@ package splitdns
 import (
 	"context"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,4 +74,54 @@ func TestExpireRemovesTheTranslationToo(t *testing.T) {
 	if _, ok := r.mapper.table[netip.MustParseAddr(fake)]; ok {
 		t.Error("the translation is still installed")
 	}
+}
+
+// Removing old translations takes a program each, and there can be hundreds: an
+// answer must not wait for all of them.
+func TestExpireLetsAnswersThroughBetweenRemovals(t *testing.T) {
+	r := newRig(t)
+	const old = 40
+	for i := 1; i <= old; i++ {
+		if _, err := r.pool.Assign(netip.AddrFrom4([4]byte{8, 8, 8, byte(i)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	cutoff := time.Now()
+	time.Sleep(30 * time.Millisecond)
+	slow := &slowMapper{started: make(chan struct{}, old)}
+	r.srv.cfg.Mapper = slow
+	expired := make(chan error, 1)
+	go func() { expired <- r.srv.Expire(cutoff) }()
+
+	<-slow.started
+	if _, err := r.srv.standIns("site.com", []netip.Addr{netip.MustParseAddr("142.250.1.1")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := slow.deleted.Load(); n > old/2 {
+		t.Errorf("the answer waited for %d removals of %d", n, old)
+	}
+	if err := <-expired; err != nil {
+		t.Error(err)
+	}
+	if n := slow.deleted.Load(); n != old {
+		t.Errorf("%d translations were removed, want %d", n, old)
+	}
+	if n := r.pool.Len(); n != 1 {
+		t.Errorf("%d mappings are left, want the new one", n)
+	}
+}
+
+// slowMapper takes as long over a removal as a program does.
+type slowMapper struct {
+	started chan struct{}
+	deleted atomic.Int32
+}
+
+func (*slowMapper) Add(netip.Addr, netip.Addr) error { return nil }
+func (m *slowMapper) Delete(netip.Addr) error {
+	m.started <- struct{}{}
+	time.Sleep(5 * time.Millisecond)
+	m.deleted.Add(1)
+	return nil
 }

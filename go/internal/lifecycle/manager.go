@@ -288,12 +288,18 @@ func (m *Manager) Tick(ctx context.Context) error {
 	// settled before anything new is started; this is also how a server that
 	// could not be removed yet, because the provider still had it locked, gets
 	// removed once it can be.
-	if latest := m.latest(); latest != nil &&
-		(latest.State == StateStarted || latest.State == StateProvisioned || latest.State == StateVerified) {
+	//
+	// While it cannot be settled only a new move waits. That can take as long as
+	// the provider is out of reach, and this server still has people on it.
+	unsettled := false
+	if latest := m.latest(); latest != nil && latest.unfinished() {
 		if err := m.Eng.Resume(ctx); err != nil {
 			m.log().Warn("an unfinished move is still not settled; will retry", "error", err)
 		}
-		return nil
+		if latest = m.latest(); !latest.unfinished() {
+			return nil
+		}
+		unsettled = true
 	}
 
 	m.checkLocal(ctx, now)
@@ -301,7 +307,9 @@ func (m *Manager) Tick(ctx context.Context) error {
 	// Before the decision to move: when the paid period ends is part of it.
 	m.maybeAccount(ctx, now)
 
-	if err := m.maybeMove(ctx, now); err != nil {
+	if unsettled {
+		m.why = "an earlier move is not cleared up yet; no new one is begun before it is"
+	} else if err := m.maybeMove(ctx, now); err != nil {
 		return err
 	}
 	m.maybeWatch(ctx, now)
@@ -318,6 +326,15 @@ func (m *Manager) Tick(ctx context.Context) error {
 func (m *Manager) latest() *Attempt {
 	j := m.J.Read()
 	return j.Latest()
+}
+
+// mayBePublished reports whether an unfinished move may have told the apps about
+// its server already. Until that is known this server publishes no
+// configuration: its own would be the newer one, and take the apps back from
+// the server they were sent to.
+func (m *Manager) mayBePublished() bool {
+	latest := m.latest()
+	return latest != nil && latest.unfinished() && latest.State != StateStarted
 }
 
 func (m *Manager) revoked() bool {
@@ -605,7 +622,7 @@ func (m *Manager) statusBody(ctx context.Context, now time.Time) (StatusBody, er
 // overwrite the configuration of the server that took over.
 func (m *Manager) maybeHeartbeat(ctx context.Context, now time.Time) {
 	last := time.Unix(m.J.Read().LastHeartbeatAt, 0)
-	if now.Sub(last) < m.Every.Heartbeat {
+	if now.Sub(last) < m.Every.Heartbeat || m.mayBePublished() {
 		return
 	}
 
@@ -658,7 +675,7 @@ func (m *Manager) syncRoutes(ctx context.Context) {
 		return
 	}
 	want := withDiscordFor(m.Cfg, body.AllowedIPs)
-	if slices.Equal(want, body.AllowedIPs) {
+	if slices.Equal(want, body.AllowedIPs) || m.mayBePublished() {
 		return
 	}
 

@@ -203,9 +203,15 @@ func TestExpireRemovesOnlyStaleEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gone := p.Expire(clock.Add(-24 * time.Hour))
-	if len(gone) != 1 || gone[0].Fake != old.Fake {
-		t.Fatalf("Expire returned %+v, want only the old entry", gone)
+	cutoff := clock.Add(-24 * time.Hour)
+	if idle := p.Idle(cutoff); len(idle) != 1 || idle[0] != old.Fake {
+		t.Fatalf("Idle returned %v, want only the old entry", idle)
+	}
+	if p.ReleaseIdle(fresh.Fake, cutoff) {
+		t.Error("a mapping used since the cutoff was dropped")
+	}
+	if !p.ReleaseIdle(old.Fake, cutoff) || p.ReleaseIdle(old.Fake, cutoff) {
+		t.Error("the old entry is to be dropped, once")
 	}
 	if _, ok := p.Lookup(old.Fake); ok {
 		t.Error("the expired entry is still in the pool")

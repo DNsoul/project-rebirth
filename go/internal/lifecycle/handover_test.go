@@ -251,3 +251,100 @@ func TestAFailedMovePublishesNoAddress(t *testing.T) {
 		t.Errorf("the status says %q", s.Error)
 	}
 }
+
+// A server that cannot be removed holds back the next move and nothing else:
+// there are people on this one.
+func TestALeftoverServerDoesNotStopTheManager(t *testing.T) {
+	r := newRig(t)
+	r.prov.dieAfterCreate = &deploy.LeftoverError{ID: "new-1", Cause: errors.New("did not come up"), Delete: errors.New("api down")}
+	r.cloud.deleteErr = errors.New("api down")
+	m := started(t, r)
+	m.pending = &MoveRequest{Trigger: TriggerCommand}
+	tick(t, m)
+
+	r.prov.dieAfterCreate = nil
+	r.host.running = false
+	statuses := r.ev.count("status")
+	m.pending = &MoveRequest{Trigger: TriggerCommand}
+	for i := 0; i < 24; i++ {
+		r.clock.Advance(time.Hour)
+		tick(t, m)
+	}
+	if r.host.restarts == 0 {
+		t.Error("the tunnel died and was not started again")
+	}
+	if r.ev.count("status") == statuses {
+		t.Error("no status was published for a day")
+	}
+	if n := r.ev.count("provision"); n != 1 {
+		t.Errorf("%d servers were built with one of them not cleared up", n)
+	}
+
+	// Once it is gone, the move the operator asked for meanwhile is made.
+	r.cloud.deleteErr = nil
+	tick(t, m)
+	tick(t, m)
+	if n := r.ev.count("provision"); n != 2 {
+		t.Errorf("provisions = %d: the operator's move was forgotten", n)
+	}
+}
+
+// While it is not known whether the apps were sent to the new server, this one
+// must not publish itself again over it.
+func TestAnUnknownPublicationIsNotPublishedOver(t *testing.T) {
+	for state, want := range map[string]bool{StateStarted: false, StateProvisioned: true, StateVerified: true, StateFailed: false} {
+		r := newRig(t)
+		if err := r.j.Begin(Attempt{ID: "a1", StartedAt: r.clock.Now().Unix(), State: state, InstanceID: "new-9", NewIP: "198.51.100.9"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.manager().mayBePublished(); got != want {
+			t.Errorf("%s: mayBePublished = %v", state, got)
+		}
+	}
+
+	r := newRig(t)
+	r.cloud.add(vultrInstance("new-9"))
+	r.eng.Pub = onePlaceGone{r.pub}
+	if err := r.j.Begin(Attempt{ID: "a1", StartedAt: r.clock.Now().Unix(), State: StateVerified, InstanceID: "new-9", NewIP: "198.51.100.9"}); err != nil {
+		t.Fatal(err)
+	}
+	m := started(t, r)
+	if err := r.j.Update(func(j *Journal) { j.LastHeartbeatAt = t0.Add(-30 * 24 * time.Hour).Unix() }); err != nil {
+		t.Fatal(err)
+	}
+	r.host.body = heartbeatBody(t, r.cfg.IP)
+	tick(t, m)
+	if n := r.ev.count("publish"); n != 0 {
+		t.Errorf("published its own configuration %d times", n)
+	}
+}
+
+// The provider says the month is over and nobody has paid: leaving is tried
+// until it works, not put off for a month that was never bought.
+func TestAnOverdueServerGoesOnTryingToLeave(t *testing.T) {
+	due := t0.Add(cloud.PaidPeriod)
+	r := monthlyRig(t, due)
+	r.prov.err = errors.New("no provider answers")
+	r.clock.Set(due.Add(3 * time.Hour))
+	m := started(t, r)
+	m.Accounts = &fakeAccounts{a: cloud.Account{NextPayment: due}}
+	tick(t, m)
+	if r.ev.count("provision") != 1 {
+		t.Fatalf("stayed on a server nobody paid for: %s", m.why)
+	}
+	if got := m.Snapshot().PaidUntil; !got.Equal(due) {
+		t.Errorf("shown as paid until %v, the provider said %v", got, due)
+	}
+}
+
+func TestAServerThatPaysForItselfStaysPastItsDate(t *testing.T) {
+	due := t0.Add(cloud.PaidPeriod)
+	r := monthlyRig(t, due)
+	r.clock.Set(due.Add(3 * time.Hour))
+	m := started(t, r)
+	m.Accounts = &fakeAccounts{a: cloud.Account{NextPayment: due, AutoRenew: true}}
+	tick(t, m)
+	if r.ev.count("provision") != 0 {
+		t.Errorf("left: %s", m.why)
+	}
+}

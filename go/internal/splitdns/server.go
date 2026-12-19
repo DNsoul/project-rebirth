@@ -163,16 +163,26 @@ func (s *Server) Forget() { s.cache.clear() }
 // Expire drops the translations nobody has asked for since cutoff. It takes turns
 // with handing stand-ins out: an address freed here may be given out again at
 // once, and removing its old translation must not take the new one with it.
+//
+// The turn is given up after each address. Removing one runs a program, there
+// can be hundreds, and every answer with a stand-in in it waits for the same turn.
 func (s *Server) Expire(cutoff time.Time) error {
-	s.mapMu.Lock()
-	defer s.mapMu.Unlock()
 	var errs []error
-	for _, e := range s.cfg.Pool.Expire(cutoff) {
-		if err := s.cfg.Mapper.Delete(e.Fake); err != nil {
+	for _, fake := range s.cfg.Pool.Idle(cutoff) {
+		if err := s.expireOne(fake, cutoff); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (s *Server) expireOne(fake netip.Addr, cutoff time.Time) error {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if !s.cfg.Pool.ReleaseIdle(fake, cutoff) {
+		return nil // asked for again meanwhile
+	}
+	return s.cfg.Mapper.Delete(fake)
 }
 
 // Handle answers one query. It returns nil when the packet is not something

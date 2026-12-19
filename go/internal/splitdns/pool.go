@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -190,25 +191,33 @@ func (p *Pool) Release(fake netip.Addr) {
 	}
 }
 
-// Expire removes every mapping not used since the cutoff and returns them, so
-// the caller can remove them from the kernel too.
-func (p *Pool) Expire(cutoff time.Time) []Entry {
+// Idle lists the stand-ins not used since the cutoff, in order. They stay in the
+// pool: see ReleaseIdle.
+func (p *Pool) Idle(cutoff time.Time) []netip.Addr {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	var gone []Entry
-	for _, e := range p.byFake {
+	var idle []netip.Addr
+	for fake, e := range p.byFake {
 		if e.LastUsed.Before(cutoff) {
-			gone = append(gone, *e)
+			idle = append(idle, fake)
 		}
 	}
-	for _, e := range gone {
-		if cur, ok := p.byFake[e.Fake]; ok {
-			p.remove(cur)
-		}
+	slices.SortFunc(idle, netip.Addr.Compare)
+	return idle
+}
+
+// ReleaseIdle drops a mapping if it has still not been used since the cutoff,
+// and reports whether it did, so the caller can remove it from the kernel too.
+func (p *Pool) ReleaseIdle(fake netip.Addr, cutoff time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byFake[fake]
+	if !ok || !e.LastUsed.Before(cutoff) {
+		return false
 	}
-	sort.Slice(gone, func(i, j int) bool { return gone[i].Fake.Less(gone[j].Fake) })
-	return gone
+	p.remove(e)
+	return true
 }
 
 // Snapshot returns every mapping, ordered by stand-in address so that two

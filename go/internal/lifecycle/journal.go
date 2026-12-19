@@ -90,6 +90,12 @@ const (
 	maxNotices  = 100
 )
 
+// unfinished reports whether the attempt was begun and has neither been
+// published nor given up.
+func (a *Attempt) unfinished() bool {
+	return a.State == StateStarted || a.State == StateProvisioned || a.State == StateVerified
+}
+
 // Noticed reports whether a reminder has already been sent.
 func (j Journal) Noticed(key string) bool { return slices.Contains(j.Notices, key) }
 

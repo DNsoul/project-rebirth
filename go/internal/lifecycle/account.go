@@ -95,8 +95,12 @@ func ShortOfMoney(a cloud.Account) bool {
 // paidUntil is when the paid period of a server paid by the month ends, or zero
 // for one paid by the hour. The provider's own date counts: the one it last
 // gave, or before it has answered the one written down earlier. Without either
-// it is a month from the start. A date that has passed on a server that is still
-// running means the next period has been paid too.
+// it is a month from the start.
+//
+// A date of the provider's that has passed with nobody having paid is given as it
+// is: the server may be stopped at any moment, and leaving it is overdue. Any
+// other date that has passed on a server that is still running means the next
+// period has been paid too.
 func (m *Manager) paidUntil(now time.Time) time.Time {
 	t := m.Cfg.PaidUntil()
 	if t.IsZero() {
@@ -104,6 +108,9 @@ func (m *Manager) paidUntil(now time.Time) time.Time {
 	}
 	if a := m.account; a != nil && !a.NextPayment.IsZero() {
 		t = a.NextPayment
+		if NeedsPayment(*a) {
+			return t
+		}
 	} else if seen := m.J.Read().PaidSeen; seen != 0 {
 		t = time.Unix(seen, 0)
 	}
